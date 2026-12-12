@@ -45,6 +45,17 @@ func isMediaGenerationPath(path string) bool {
 	return false
 }
 
+// isPerCallTracedPath reports a route whose admitted requests are remembered
+// for per-call billing. Besides the media endpoints these are the Gemini
+// native model routes: Gemini image models generate through
+// generateContent, which also serves text models. The interceptor reports
+// the route pattern /v1beta/models/*action, so the model is unknown here; the
+// price row of the usage record decides, and token-priced records leave the
+// remembered trace unused until it expires.
+func isPerCallTracedPath(path string) bool {
+	return isMediaGenerationPath(path) || strings.HasPrefix(strings.TrimSpace(path), "/v1beta/models/")
+}
+
 // isMediaResultPath reports retrieval of a generated video or its content.
 // It matches both request URLs (/v1/videos/abc) and CPA route patterns
 // (/v1/videos/:request_id) as the interceptor reports them.

@@ -38,7 +38,7 @@ export async function exportStatsCSV(from: string, to: string): Promise<StatsExp
   }
 }
 
-// 413 range_too_large: more than 92 days or 200000 CSV rows.
+// 413 range_too_large: more than the retained days or 200000 CSV rows.
 export function isRangeTooLarge(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 413;
 }

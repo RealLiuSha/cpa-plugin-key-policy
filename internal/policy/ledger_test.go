@@ -78,7 +78,7 @@ func TestCycleScheduleSurvivesManualResetAndDowntime(t *testing.T) {
 	}
 }
 
-func TestRetentionKeepsNinetyDays(t *testing.T) {
+func TestRetentionKeepsTheRetainedDays(t *testing.T) {
 	loc := mustShanghai(t)
 	clock := newTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, loc))
 	store := newStore(t, clock, []KeyConfig{testKey(t, "retained", "cpa_retained")}, []ModelPrice{tokenPrice("fast", "", 1, 0)})
@@ -86,7 +86,7 @@ func TestRetentionKeepsNinetyDays(t *testing.T) {
 		clock.Set(time.Date(2026, 6, 1, 12, 0, 0, 0, loc).AddDate(0, 0, day))
 		store.RecordUsage(tokenEvent("retained", "codex", "fast", UsageDetail{InputTokens: 1_000_000}))
 	}
-	_, history, _ := store.UsageHistoryFor("retained", 90)
+	_, history, _ := store.UsageHistoryFor("retained", UsageRetentionDays)
 	if len(history) != UsageRetentionDays || history[0].Date != "2026-06-02" || history[0].CallCount != 1 {
 		t.Fatalf("history = %d days starting %s", len(history), history[0].Date)
 	}
@@ -97,7 +97,7 @@ func TestRetentionKeepsNinetyDays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(dataset.Keys["retained"].Days); got != UsageRetentionDays || dataset.Through != "2026-08-29" {
+	if got := len(dataset.Keys["retained"].Days); got != UsageRetentionDays || dataset.Through != shiftDate("2026-06-01", UsageRetentionDays-1) {
 		t.Fatalf("persisted days = %d through %s", got, dataset.Through)
 	}
 }

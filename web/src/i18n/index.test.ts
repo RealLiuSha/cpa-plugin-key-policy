@@ -106,7 +106,6 @@ describe("translate", () => {
         "settings.copyDiagnostics",
         "stats.title",
         "stats.exportTooLarge",
-        "stats.keysTruncated",
         "stats.health.title",
         "settings.handoffState.quiesced",
         "adapters.toggleOnConfirm",

@@ -47,8 +47,8 @@ func installFixture(t *testing.T, edit func(usage string) string) string {
 // The fixture is a 0.11.x dataset: two keys (one with the model list
 // disabled and a per-model limit), five models including two public names
 // for one upstream id and a per-call row, periods of every reset kind, and
-// history both inside and outside the 90-day retention window. The
-// conversion runs at 2026-10-12, so days before 2026-07-15 are dropped.
+// history both inside and outside the retention window. The conversion
+// runs at 2026-10-12, so 2025-07-01 is dropped.
 func TestConvertWritesTheFormat7Dataset(t *testing.T) {
 	loc := shanghai(t)
 	now := time.Date(2026, 10, 12, 15, 0, 0, 0, loc)
@@ -99,7 +99,7 @@ func TestConvertWritesTheFormat7Dataset(t *testing.T) {
 		t.Fatalf("history through = %q tz = %q", dataset.Through, dataset.Timezone)
 	}
 	usageA := dataset.Keys["team-a"]
-	if _, dropped := usageA.Days["2026-07-01"]; dropped || len(usageA.Days) != 4 {
+	if _, dropped := usageA.Days["2025-07-01"]; dropped || len(usageA.Days) != 4 {
 		t.Fatalf("days outside retention survived: %v", usageA.Days)
 	}
 	if got := usageA.Days["2026-07-20"]["Chat"]; got != (policy.Bucket{Calls: 2, InputTokens: 2000, ChargedNano: 2_000_000}) {
@@ -141,7 +141,7 @@ func TestConvertWritesTheFormat7Dataset(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Shutdown()
-	// team-a 0.002+0.00153+0.00504+0.00072+0.07, team-b 0.0065+0.07+0.000006; 2026-07-01 is gone.
+	// team-a 0.002+0.00153+0.00504+0.00072+0.07, team-b 0.0065+0.07+0.000006; 2025-07-01 is gone.
 	if stats := store.Stats(90); stats.Totals.Calls != 10 || stats.Days[0].Date != "2026-07-15" || math.Abs(stats.Totals.ChargedUSD-0.155796) > 1e-9 || stats.Totals.InputTokens != 8460 {
 		t.Fatalf("stats after conversion = %+v", stats.Totals)
 	}

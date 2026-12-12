@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+
+	"cpa-key-policy/internal/policy"
 )
 
 // The field lists below are the management API contract (spec §2 and §12).
@@ -236,7 +239,7 @@ func TestKeyHistoryResponseShapeAndBounds(t *testing.T) {
 	assertShape(t, "days[0]", days.Days[0], []string{"date", "total_usd", "by_model"}, nil)
 	assertShape(t, "days[29].by_model[gpt-5-codex]", response.Days[29].ByModel["gpt-5-codex"], []string{"total_usd"}, windowCounters)
 
-	for days, wantStatus := range map[string]int{"1": http.StatusOK, "90": http.StatusOK, "0": http.StatusBadRequest, "91": http.StatusBadRequest, "x": http.StatusBadRequest} {
+	for days, wantStatus := range map[string]int{"1": http.StatusOK, strconv.Itoa(policy.UsageRetentionDays): http.StatusOK, "0": http.StatusBadRequest, strconv.Itoa(policy.UsageRetentionDays + 1): http.StatusBadRequest, "x": http.StatusBadRequest} {
 		response := managementCall(t, app, http.MethodGet, "/keys/history", url.Values{"id": {testKeyID}, "days": {days}}, nil)
 		if response.StatusCode != wantStatus {
 			t.Fatalf("days=%s status=%d, want %d", days, response.StatusCode, wantStatus)
@@ -402,7 +405,7 @@ func TestStatsResponseShapeAndBounds(t *testing.T) {
 	recordUsage(t, app, UsageHandleRequest{Provider: "codex", Model: "gpt-5-codex", APIKey: testKeyID, Detail: UsageDetail{InputTokens: 200_000, OutputTokens: 100_000, TotalTokens: 300_000}})
 	recordUsage(t, app, UsageHandleRequest{Provider: "openai", Model: "gpt-6-terra", APIKey: testKeyID, Detail: UsageDetail{InputTokens: 10}})
 	body := managementOK(t, app, http.MethodGet, "/stats", url.Values{"days": {"7"}}, nil)
-	assertShape(t, "GET /stats", body, []string{"timezone", "from", "to", "totals", "days", "models", "keys", "keys_total", "keys_truncated", "unpriced_models"}, nil)
+	assertShape(t, "GET /stats", body, []string{"timezone", "from", "to", "totals", "days", "models", "keys", "unpriced_models"}, nil)
 	var response struct {
 		Timezone       string            `json:"timezone"`
 		From           string            `json:"from"`
@@ -411,12 +414,10 @@ func TestStatsResponseShapeAndBounds(t *testing.T) {
 		Days           []json.RawMessage `json:"days"`
 		Models         []json.RawMessage `json:"models"`
 		Keys           []json.RawMessage `json:"keys"`
-		KeysTotal      int               `json:"keys_total"`
-		KeysTruncated  bool              `json:"keys_truncated"`
 		UnpricedModels []json.RawMessage `json:"unpriced_models"`
 	}
 	decode(t, body, &response)
-	if response.Timezone != "Asia/Shanghai" || response.From != "2026-10-14" || response.To != "2026-10-20" || len(response.Days) != 7 || len(response.Models) != 2 || len(response.Keys) != 1 || response.KeysTotal != 1 || response.KeysTruncated || len(response.UnpricedModels) != 1 {
+	if response.Timezone != "Asia/Shanghai" || response.From != "2026-10-14" || response.To != "2026-10-20" || len(response.Days) != 7 || len(response.Models) != 2 || len(response.Keys) != 1 || len(response.UnpricedModels) != 1 {
 		t.Fatalf("stats = %s", body)
 	}
 	assertShape(t, "totals", response.Totals, statsTotalsFields, nil)
@@ -442,7 +443,7 @@ func TestStatsResponseShapeAndBounds(t *testing.T) {
 	if defaults.From != "2026-09-21" {
 		t.Fatalf("default range starts %s, want 30 days", defaults.From)
 	}
-	for days, wantStatus := range map[string]int{"1": http.StatusOK, "90": http.StatusOK, "0": http.StatusBadRequest, "91": http.StatusBadRequest, "x": http.StatusBadRequest} {
+	for days, wantStatus := range map[string]int{"1": http.StatusOK, strconv.Itoa(policy.UsageRetentionDays): http.StatusOK, "0": http.StatusBadRequest, strconv.Itoa(policy.UsageRetentionDays + 1): http.StatusBadRequest, "x": http.StatusBadRequest} {
 		if response := managementCall(t, app, http.MethodGet, "/stats", url.Values{"days": {days}}, nil); response.StatusCode != wantStatus {
 			t.Fatalf("days=%s status=%d, want %d", days, response.StatusCode, wantStatus)
 		}
@@ -471,7 +472,7 @@ func TestStatsExportCSV(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		"too many days": {url.Values{"from": {"2026-01-01"}, "to": {"2026-06-30"}}, http.StatusRequestEntityTooLarge, "range_too_large"},
+		"too many days": {url.Values{"from": {"2025-01-01"}, "to": {"2026-06-30"}}, http.StatusRequestEntityTooLarge, "range_too_large"},
 		"reversed":      {url.Values{"from": {"2026-10-20"}, "to": {"2026-10-14"}}, http.StatusBadRequest, "invalid_range"},
 		"malformed":     {url.Values{"from": {"2026-13-01"}, "to": {"2026-10-14"}}, http.StatusBadRequest, "invalid_range"},
 		"missing":       {nil, http.StatusBadRequest, "invalid_range"},

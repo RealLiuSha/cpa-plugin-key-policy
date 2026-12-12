@@ -125,8 +125,8 @@ func TestConcurrentTrafficAdminAndReports(t *testing.T) {
 		t.Fatalf("billed generations = %d, want every admitted trace exactly once", billedTraces.Load())
 	}
 	stats := store.Stats(2)
-	if stats.Totals.Calls != recorded.Load() || stats.KeysTotal != 4 {
-		t.Fatalf("stats calls = %d, recorded %d; keys %d", stats.Totals.Calls, recorded.Load(), stats.KeysTotal)
+	if stats.Totals.Calls != recorded.Load() || len(stats.Keys) != 4 {
+		t.Fatalf("stats calls = %d, recorded %d; keys %d", stats.Totals.Calls, recorded.Load(), len(stats.Keys))
 	}
 	reloaded := reopenStore(t, clock, store.StatePath())
 	if !reflect.DeepEqual(bucketSums(reloaded.usage.snapshot()), bucketSums(store.usage.snapshot())) {

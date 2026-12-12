@@ -29,7 +29,7 @@ describe("stats API", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("reads /stats for the range and treats missing lists as empty", async () => {
-    client.get.mockResolvedValue({ data: { timezone: "Asia/Shanghai", from: "2026-10-11", to: "2026-10-17", totals: {}, days: [], models: [], keys: [], keys_total: 0, keys_truncated: false, unpriced_models: null } });
+    client.get.mockResolvedValue({ data: { timezone: "Asia/Shanghai", from: "2026-10-11", to: "2026-10-17", totals: {}, days: [], models: [], keys: [], unpriced_models: null } });
     await expect(fetchStats(7)).resolves.toMatchObject({ from: "2026-10-11", unpriced_models: [] });
     expect(client.get).toHaveBeenCalledWith("/plugin/stats", { params: { days: 7 } });
   });

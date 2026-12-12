@@ -8,7 +8,7 @@
 
 不再有公开模型名、路由和 Key 级模型列表。每个请求都由 CPA 按自己的 registry 路由：同一模型有多个 provider 时，CPA 跨 provider 选凭据并 failover；响应里的模型就是上游上报的模型。任何启用的 Key 都可以调用任何模型，并且始终可以读取模型列表 `/v1/models`、`/openai/v1/models` 和 `/v1beta/models`：列表请求不计 RPM 和额度，额度用尽时也能列。`/v1beta/models/<model>:…` 下的 Gemini 生成路由照常准入。
 
-以下情况视为未定价：找不到价格行；token 行的价格全为 0；按次行的 `per_call_usd` 为 0。未定价的调用按 $0 计，但 token 与调用次数照常入账，每次调用计入 `unpriced_calls`。`GET /models` 的 `unpriced` 列出近 90 天内有调用没命中任何价格行、且至今没有不限定 provider 的价格行的模型；`has_qualified_rows: true` 表示该模型已有价格行但都限定了 provider，其他 provider 的调用没有命中（请检查 provider 限定，或新增不限定 provider 的价格行）。价格全为 0 的行在价格表里直接标为未定价（`priced: false`）。`GET /keys/usage` 和 `GET /stats` 模型行上的 `priced` 以账本为准：所示调用全部扣过费才为真；没有调用的模型回落到价格行的口径。token 价格为每百万 token 的美元数，范围 0–10000；`per_call_usd` 范围 0–10000；`billing_multiplier` 范围 1–50（默认 1）。
+以下情况视为未定价：找不到价格行；token 行的价格全为 0；按次行的 `per_call_usd` 为 0。未定价的调用按 $0 计，但 token 与调用次数照常入账，每次调用计入 `unpriced_calls`。`GET /models` 的 `unpriced` 列出近 365 天内有调用没命中任何价格行、且至今没有不限定 provider 的价格行的模型；`has_qualified_rows: true` 表示该模型已有价格行但都限定了 provider，其他 provider 的调用没有命中（请检查 provider 限定，或新增不限定 provider 的价格行）。价格全为 0 的行在价格表里直接标为未定价（`priced: false`）。`GET /keys/usage` 和 `GET /stats` 模型行上的 `priced` 以账本为准：所示调用全部扣过费才为真；没有调用的模型回落到价格行的口径。token 价格为每百万 token 的美元数，范围 0–10000；`per_call_usd` 范围 0–10000；`billing_multiplier` 范围 1–50（默认 1）。
 
 ## 配置
 
@@ -54,7 +54,7 @@ keys:
 
 ## 用量与限额
 
-账本内部金额是整数纳美元（1 USD = 1e9），累加精确且确定；管理接口对外输出 USD 浮点数，配置里的价格和限额仍是 USD。账本按 Key × 模型 × 自然日 各保存一个桶，保留最近 90 天（`calls, unpriced_calls, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, charged_nano, cache_read_cost_nano, cache_write_cost_nano`），另有每个 Key 的三个额度周期；每日汇总读取时由模型桶现算。三个文件共用一个 `dataset_id`：
+账本内部金额是整数纳美元（1 USD = 1e9），累加精确且确定；管理接口对外输出 USD 浮点数，配置里的价格和限额仍是 USD。账本按 Key × 模型 × 自然日 各保存一个桶，保留最近 365 天（`calls, unpriced_calls, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, charged_nano, cache_read_cost_nano, cache_write_cost_nano`），另有每个 Key 的三个额度周期；每日汇总读取时由模型桶现算。三个文件共用一个 `dataset_id`：
 
 - `<state_file>`（缩进 JSON，`version` 7）：Key 和价格行。
 - `cpa-key-policy-usage.json`（紧凑 JSON）：所有 Key 的额度周期、余额 Key 的 `balance`（`balance_nano`、`net_credited_nano` 和记住的请求号），以及晚于 `history_through` 的日子。有脏数据时每 15 秒整文件重写。
@@ -77,7 +77,7 @@ keys:
 - 负的 token 数按 0 处理。输入、输出、思考、缓存读、缓存写任一超过 2^31 时整条记录拒绝（`invalid_usage`）；`total_tokens` 和 `cached_tokens` 不参与计费，超限只置 0、不拒绝。做过上述任一修正的记录计一次 `clamped_tokens`。
 - token 记录分类后没有任何计费 token（输入、缓存读、缓存写、输出都为 0）时：模型已定价则忽略（`ignored_empty_usage`）；未定价则记 1 次调用、`unpriced_calls` 为 1，让不报 token 的新模型也能出现在未定价列表里。因此没有按次价格行的视频模型在定价前会把每次结果轮询也算作一次调用。
 - token 口径与 CPA 自身的记账一致、按 provider 区分：Claude / Anthropic 的缓存读写不包含在输入里；Gemini、AI Studio、Vertex、Antigravity 和 interactions 的思考 token 不包含在输出里；其余 provider 的缓存读是输入的子集、思考是输出的子集。缓存读只取 `CacheReadTokens`。缓存读价格为 0 时按输入价计；没有缓存写价格时，缓存写按输入价并入输入。输入、输出、缓存读写的扣费都乘倍率，token 数保持真实值。四个分项各自取整到纳美元，扣费是它们的和，所以单独展示的缓存金额不会超过总扣费。改价格或倍率只影响之后的调用。
-- `per_call` 行按被放行的媒体生成请求计费一次：请求拦截器记下 CPA 会拦截的图片 / 视频生成路由（`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/videos/generations`、`/v1/videos/edits`、`/v1/videos/extensions`、`/openai/v1/videos`）上每个放行的 POST 请求的 TraceID（上限 4096 条、1 小时），带同一 TraceID 的用量记录扣 `per_call_usd`。按次模型的其他记录都不计费，计入 `unmetered_per_call`：结果轮询、过期的 TraceID、没有 TraceID 的宿主、CPA 不拦截的媒体路由（如 `/openai/v1/images/*`），以及 Codex 经 `/v1/responses` 调用 `image_generation` 工具时附带的图片模型记录。会报 token 的模型（如 Codex 的 `gpt-image-*`）请按 token 定价。丢失一条追踪只会让一次调用免费，不会重复扣费。
+- `per_call` 行按被放行的媒体生成请求计费一次：请求拦截器记下 CPA 会拦截的图片 / 视频生成路由（`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/videos/generations`、`/v1/videos/edits`、`/v1/videos/extensions`、`/openai/v1/videos`）以及 Gemini 原生模型路由（`/v1beta/models/*`，Gemini 图片模型经 `generateContent` 出图；按 token 定价的记录不会用到这里记下的 TraceID）上每个放行的 POST 请求的 TraceID（上限 4096 条、1 小时），带同一 TraceID 的用量记录扣 `per_call_usd`。按次模型的其他记录都不计费，计入 `unmetered_per_call`：结果轮询、过期的 TraceID、没有 TraceID 的宿主、CPA 不拦截的媒体路由（如 `/openai/v1/images/*`）、Key 只放在 query 参数里的 Gemini 出图请求（它在鉴权阶段就放行，拿不到 TraceID），以及 Codex 经 `/v1/responses` 调用 `image_generation` 工具时附带的图片模型记录。会报 token 的模型（如 Codex 的 `gpt-image-*`）请按 token 定价。丢失一条追踪只会让一次调用免费，不会重复扣费。
 
 `GET /status` 的 `health` 包含 `last_flush_at`、`last_flush_error`、`flush_failures`、`skipped_failed`、`ignored_unknown_key`、`ignored_no_model`、`ignored_empty_usage`、`clamped_tokens`、`invalid_usage`、`unmetered_per_call` 和 `unpriced_calls`。计数只在内存里，每次启动归零。
 
@@ -114,9 +114,9 @@ CPA 会跳过返回错误的请求拦截器，所以插件出故障时那一个�
 | `POST /keys/reset-usage` | 恢复指定日 / 7 天 / 30 天周期额度，保留历史 |
 | `POST /keys/balance` | 给余额 Key 充值或扣减：`{id, amount_usd, note?, request_id?}` |
 | `GET /keys/usage` | Key 当前周期内的分模型用量 |
-| `GET /keys/history` | 带 `by_model` 的自然日历史（`days` 1..90，默认 30） |
-| `GET /stats` | 全部 Key 的汇总、按天、按模型和 Top Key 用量（`days` 1..90） |
-| `GET /stats/export` | 导出 `from`..`to` 内每个（日、Key、模型）桶的 CSV（最多 92 天、200000 行） |
+| `GET /keys/history` | 带 `by_model` 的自然日历史（`days` 1..365，默认 30） |
+| `GET /stats` | 全部 Key 的汇总、按天、按模型和按 Key 用量（`days` 1..365） |
+| `GET /stats/export` | 导出 `from`..`to` 内每个（日、Key、模型）桶的 CSV（最多 365 天、200000 行） |
 | `GET/POST/DELETE /models` | 价格行（`name`、可选 `provider`、计费方式、价格、倍率）和 `unpriced` 列表 |
 | `POST /models/import` | 为上游模型创建 $0 价格行；已存在的行直接跳过，不覆盖 |
 | `POST /models/pricing-preview` | 获取选中模型的 Models.dev 价格 |
@@ -145,7 +145,7 @@ CPA 会跳过返回错误的请求拦截器，所以插件出故障时那一个�
 
 `GET /keys` 每项含 `id, name, enabled, key_preview, rpm, daily_limit_usd, weekly_limit_usd, monthly_limit_usd, quota_mode, usage, created_at, updated_at`。`key_preview` 对 24 个字符及以上的 Key 保留前 7 后 5 个字符，更短的保留前 3 后 2，8 个字符及以下只显示 `...`；它在新建、轮换和改 Key 时写入，之前写下的预览保持原样。`POST /keys` 与 `PATCH /keys` 接收 `quota_mode`（`cycle` 或 `balance`），切换为 `balance` 的 PATCH 会清空它没有设置的周期额度。`POST /keys/balance` 返回 `{id, amount_usd, balance_before_usd, balance_usd, net_credited_usd, duplicate}`；金额为 0 或超出 ±1,000,000、备注超过 200 字返回 400 `invalid_amount`，周期 Key 返回 409 `not_balance_mode`，Key 不存在返回 404。`POST /keys` 与 `PATCH /keys` 拒绝未知字段，但接收并忽略旧版本曾有的 `models` 和 `allow_models_endpoint`，现有写入方无需改动。创建、更新、轮换时若密钥已被其他 Key 使用，返回 409 `duplicate_key`。`DELETE /models` 删除不存在的价格行返回 404 `not_found`。管理写入的 state 文件落盘失败时返回 500 `persist_failed`，运行中的策略保持不变。
 
-`GET /keys/usage` 列出 Key 当前周期里出现过的模型，带 `billing_mode`、`billing_multiplier`、`priced` 和 `daily` / `weekly` / `monthly` 窗口。`GET /stats` 按扣费降序最多返回 200 个 Key，超出时带 `keys_truncated` 和 `keys_total`，并列出 `unpriced_models`。CSV 的列为 `date,key_id,key_name,deleted,model,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,charged_usd`，金额按精确小数输出，以 `=`、`+`、`-`、`@` 开头的单元格前置单引号。超出范围返回 413 `range_too_large`。
+`GET /keys/usage` 列出 Key 当前周期里出现过的模型，带 `billing_mode`、`billing_multiplier`、`priced` 和 `daily` / `weekly` / `monthly` 窗口。`GET /stats` 按扣费降序返回这段时间有用量的所有 Key，并列出 `unpriced_models`。CSV 的列为 `date,key_id,key_name,deleted,model,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,charged_usd`，金额按精确小数输出，以 `=`、`+`、`-`、`@` 开头的单元格前置单引号。超出范围返回 413 `range_too_large`。
 
 重置接口兼容原 `{id, window}` 请求。新页面额外提交 `expected: {started_at, reset_after_manual_at}`；账本会在同一个锁内核对用户看到的周期和拟定日期。跨日或其他管理员已经重置时返回 `409 quota_changed`，页面刷新预览并等待再次确认，不自动重试写操作。
 

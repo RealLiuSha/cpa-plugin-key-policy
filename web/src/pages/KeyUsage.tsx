@@ -17,7 +17,7 @@ import { useT } from "../i18n";
 // daily, 7-day and 30-day quota periods; the selected period applies to all rows.
 type Window = "daily" | "weekly" | "monthly";
 
-export const HISTORY_RANGES = [7, 30, 90] as const;
+export const HISTORY_RANGES = [7, 30, 90, 365] as const;
 export type HistoryRange = (typeof HISTORY_RANGES)[number];
 export const DEFAULT_HISTORY_RANGE: HistoryRange = 30;
 
@@ -120,7 +120,7 @@ function ModelRangeTable({ models, days }: { models: ModelRangeTotal[]; days: nu
   );
 }
 
-// The 7/30/90-day history card and the range's per-model totals. Switching the
+// The history card and the range's per-model totals. Switching the
 // range reloads only the history; a failure stays inside this section.
 function UsageHistorySection({ keyId, dailyLimit }: { keyId: string; dailyLimit: number }) {
   const t = useT();

@@ -12,15 +12,13 @@ import (
 )
 
 const (
-	statsKeysLimit     = 200
-	statsCSVMaxDays    = 92
 	statsCSVMaxRows    = 200000
 	statsCSVColumnsRow = "date,key_id,key_name,deleted,model,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,charged_usd"
 )
 
 var (
 	ErrInvalidDateRange = errors.New("invalid date range")
-	// ErrRangeTooLarge means the export exceeds 92 days or 200000 rows.
+	// ErrRangeTooLarge means the export exceeds the retained days or 200000 rows.
 	ErrRangeTooLarge = errors.New("date range too large")
 )
 
@@ -69,14 +67,12 @@ type StatsReport struct {
 	Days           []StatsDay      `json:"days"`
 	Models         []StatsModel    `json:"models"`
 	Keys           []StatsKey      `json:"keys"`
-	KeysTotal      int             `json:"keys_total"`
-	KeysTruncated  bool            `json:"keys_truncated"`
 	UnpricedModels []UnpricedModel `json:"unpriced_models"`
 }
 
-// Stats aggregates the last days (1..90, default 30) across all keys with
-// per-day, per-model and per-key accumulators only. The aggregation runs
-// outside the ledger lock (see visitRange).
+// Stats aggregates the last days (1..UsageRetentionDays, default 30) across
+// all keys with per-day, per-model and per-key accumulators only. The
+// aggregation runs outside the ledger lock (see visitRange).
 func (s *Store) Stats(days int) StatsReport {
 	days = clampDays(days)
 	s.mu.RLock()
@@ -139,11 +135,6 @@ func (s *Store) Stats(days int) StatsReport {
 		}
 		return keys[i].ID < keys[j].ID
 	})
-	report.KeysTotal = len(keys)
-	if len(keys) > statsKeysLimit {
-		keys = keys[:statsKeysLimit]
-		report.KeysTruncated = true
-	}
 	report.Keys = keys
 	report.UnpricedModels = s.unpricedModels(ledger, from, to)
 	return report
@@ -155,8 +146,9 @@ func StatsCSVFilename(from, to string) string {
 }
 
 // StatsCSV exports every (day, key, model) bucket within [from, to] (natural
-// days, inclusive, at most 92) as CSV, key by key in id order. More than
-// 200000 rows is refused with ErrRangeTooLarge. Amounts are exact decimals.
+// days, inclusive, at most UsageRetentionDays) as CSV, key by key in id
+// order. More than 200000 rows is refused with ErrRangeTooLarge. Amounts are
+// exact decimals.
 func (s *Store) StatsCSV(from, to string) ([]byte, error) {
 	fromDay, err := time.Parse(dateLayout, from)
 	if err != nil {
@@ -169,8 +161,8 @@ func (s *Store) StatsCSV(from, to string) ([]byte, error) {
 	if toDay.Before(fromDay) {
 		return nil, fmt.Errorf("%w: to is before from", ErrInvalidDateRange)
 	}
-	if toDay.Sub(fromDay) >= statsCSVMaxDays*24*time.Hour {
-		return nil, fmt.Errorf("%w: at most %d days", ErrRangeTooLarge, statsCSVMaxDays)
+	if toDay.Sub(fromDay) >= UsageRetentionDays*24*time.Hour {
+		return nil, fmt.Errorf("%w: at most %d days", ErrRangeTooLarge, UsageRetentionDays)
 	}
 	s.mu.RLock()
 	names := make(map[string]string, len(s.keys))

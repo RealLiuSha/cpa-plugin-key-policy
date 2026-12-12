@@ -44,6 +44,33 @@ python3 scripts/publish.py \
 
 ## 本次变化
 
+### 0.33.0：Gemini 原生出图按次计费
+
+相对 0.32.0 的变化。
+
+- 起因：Gemini 图片模型（如 seven 的 `gemini-nano-banana-3`，上游每张固定价）经 `/v1beta/models/<model>:generateContent` 出图，同一价位的图上报的输出 token 在 786–2868 之间，按 token 计价不可用；而 0.32.0 只在图片 / 视频生成路由上记 TraceID，给它设 `per_call` 价格行会全部记为 `unmetered_per_call`，等于免费。
+- 请求拦截器在 Gemini 原生模型路由（CPA 上报为 `/v1beta/models/*action`）上也记下放行请求的 TraceID。是否按次扣费仍由用量记录命中的价格行决定：`per_call` 行每个请求扣一次，token 行照旧按 token 计，记下的 TraceID 1 小时后过期。
+- 仍不计费：Key 只放在 query 参数里的 Gemini 出图请求（鉴权阶段就放行，拿不到 TraceID）。Antigravity（Go genai SDK）用 `x-goog-api-key` 请求头。
+- 数据格式和配置不变。回滚只换回 0.32.0 插件，之后 Gemini 出图的 `per_call` 行重新不计费。
+
+### 0.32.0：用量保留 365 天，统计列出全部 Key
+
+相对 0.31.0 的变化。
+
+- 用量历史（Key × 模型 × 自然日的桶）从保留 90 天改为 365 天。`GET /stats`、`GET /keys/history` 的 `days` 上限随之从 90 改为 365，`GET /stats/export` 的跨度上限从 92 天改为 365 天（行数上限 200000 不变），`GET /models` 的 `unpriced` 改为看近 365 天。统计页和 Key 用量页的范围多一个「365 天」。
+- `GET /stats` 返回区间内有用量的全部 Key（按扣费降序），去掉了 200 个的上限和 `keys_total`、`keys_truncated` 两个字段；统计页不再显示截断提示，Key 表标题改为「按 Key」。llm-reeka 上没有其他程序读这两个字段。
+- 文件大小：history 每天收盘整文件重写一次。llm-reeka 现在 27 天 1.2 MB，一年约 16 MB。本机实测约 9.5 万个桶（≈ 当前一年量）时 history 22 MB、重写 65 ms、启动加载 250 ms。
+- 数据格式和配置不变。回滚只换插件，但 0.31.0 及更早版本加载时会静默淘汰 90 天以前的日子并重写 history：现有数据最早是 2026-10-07，2027-01-05 之前回滚不丢数据，之后回滚要么接受丢失，要么从发布备份恢复。
+
+### 0.31.0：适配管理面板 v1.27.0 的登录存储
+
+相对 0.30.0 的变化。
+
+- 起因：Management Center v1.27.0（CPA 启动和每 3 小时自动拉取）把登录信息 `cli-proxy-auth` 改成 `enc::v2::` 格式（混淆密钥只用 host，不再含 UserAgent），并删除旧格式记录。0.30.0 只认 `enc::v1::`，读不到面板保存的管理密钥，插件页每次打开都要重新登录。
+- 现在只读 v2 格式，不再兼容 v1.27.0 之前的面板。面板升级后先在面板勾选「记住密码」重新登录一次，之后进入插件页不再要求登录。
+- 依赖：`web/package-lock.json` 的 follow-redirects 升到 1.16.2（GHSA-mrwp-f3q8-3g9p；只在 axios 的 Node 适配器里用，不进浏览器页面，但发布门禁会拦）。
+- 数据格式、配置和管理接口都没有变化，回滚只换插件。
+
 ### 0.30.0：自动排除不搜索的渠道
 
 相对 0.29.0 的变化。

@@ -236,8 +236,6 @@ export interface StatsReport {
   days: StatsDay[];
   models: StatsModel[];
   keys: StatsKey[];
-  keys_total: number;
-  keys_truncated: boolean;
   unpriced_models: UnpricedModel[];
 }
 

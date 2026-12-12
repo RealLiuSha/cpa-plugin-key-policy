@@ -12,11 +12,12 @@ import (
 	"cpa-key-policy/internal/policy/persist"
 )
 
-func TestStatsListsAtMostTwoHundredKeysByCharge(t *testing.T) {
+func TestStatsListsEveryKeyByCharge(t *testing.T) {
+	const count = 250
 	loc := mustShanghai(t)
 	clock := newTestClock(time.Date(2026, 10, 10, 9, 0, 0, 0, loc))
-	keys := make([]KeyConfig, 0, statsKeysLimit+1)
-	for i := 0; i <= statsKeysLimit; i++ {
+	keys := make([]KeyConfig, 0, count)
+	for i := 0; i < count; i++ {
 		keys = append(keys, testKey(t, fmt.Sprintf("k%03d", i), fmt.Sprintf("cpa_k%03d", i)))
 	}
 	store := newStore(t, clock, keys, []ModelPrice{tokenPrice("fast", "", 1, 0)})
@@ -24,18 +25,17 @@ func TestStatsListsAtMostTwoHundredKeysByCharge(t *testing.T) {
 		store.RecordUsage(tokenEvent(key.ID, "codex", "fast", UsageDetail{InputTokens: int64(i+1) * 1000}))
 	}
 	stats := store.Stats(1)
-	if !stats.KeysTruncated || stats.KeysTotal != statsKeysLimit+1 || len(stats.Keys) != statsKeysLimit || stats.Keys[0].ID != "k200" || stats.Keys[statsKeysLimit-1].ID != "k001" {
-		t.Fatalf("truncation: total=%d truncated=%v len=%d first=%s last=%s", stats.KeysTotal, stats.KeysTruncated, len(stats.Keys), stats.Keys[0].ID, stats.Keys[len(stats.Keys)-1].ID)
+	if len(stats.Keys) != count || stats.Keys[0].ID != "k249" || stats.Keys[count-1].ID != "k000" {
+		t.Fatalf("keys: len=%d first=%s last=%s", len(stats.Keys), stats.Keys[0].ID, stats.Keys[len(stats.Keys)-1].ID)
 	}
-	// The totals still cover every key, truncated or not.
-	if stats.Totals.Calls != statsKeysLimit+1 || !nearly(stats.Totals.ChargedUSD, 0.001*float64((statsKeysLimit+1)*(statsKeysLimit+2)/2)) {
+	if stats.Totals.Calls != count || !nearly(stats.Totals.ChargedUSD, 0.001*float64(count*(count+1)/2)) {
 		t.Fatalf("totals = %+v", stats.Totals)
 	}
 	if err := store.DeleteKey("k000"); err != nil {
 		t.Fatal(err)
 	}
-	if stats = store.Stats(1); stats.KeysTotal != statsKeysLimit+1 || stats.Keys[statsKeysLimit-1].ID != "k001" {
-		t.Fatalf("a deleted key keeps its place in the ranking: %+v", stats.Keys[statsKeysLimit-1])
+	if stats = store.Stats(1); len(stats.Keys) != count || stats.Keys[count-1].ID != "k000" || !stats.Keys[count-1].Deleted {
+		t.Fatalf("a deleted key keeps its place in the ranking: %+v", stats.Keys[count-1])
 	}
 }
 
@@ -94,22 +94,22 @@ func TestStatsCSVRefusesOversizedExports(t *testing.T) {
 		t.Fatalf("csv head = %q", raw[:160])
 	}
 	for name, tc := range map[string]struct{ from, to string }{
-		"ninety-three days": {"2026-07-15", "2026-10-15"},
-		"reversed":          {"2026-10-15", "2026-10-14"},
-		"malformed from":    {"2026-7-15", "2026-10-15"},
-		"malformed to":      {"2026-07-15", "today"},
+		"over retention": {shiftDate("2026-10-15", -UsageRetentionDays), "2026-10-15"},
+		"reversed":       {"2026-10-15", "2026-10-14"},
+		"malformed from": {"2026-7-15", "2026-10-15"},
+		"malformed to":   {"2026-07-15", "today"},
 	} {
 		_, err := store.StatsCSV(tc.from, tc.to)
-		if name == "ninety-three days" && !errors.Is(err, ErrRangeTooLarge) {
+		if name == "over retention" && !errors.Is(err, ErrRangeTooLarge) {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if name != "ninety-three days" && !errors.Is(err, ErrInvalidDateRange) {
+		if name != "over retention" && !errors.Is(err, ErrInvalidDateRange) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	// Exactly 92 days is the inclusive limit; an empty range is a header only.
-	if raw, err := store.StatsCSV("2026-01-01", "2026-04-02"); err != nil || string(raw) != statsCSVColumnsRow+"\n" {
-		t.Fatalf("92-day empty range = %q err=%v", raw, err)
+	// The retained days are the inclusive limit; an empty range is a header only.
+	if raw, err := store.StatsCSV("2025-01-01", shiftDate("2025-01-01", UsageRetentionDays-1)); err != nil || string(raw) != statsCSVColumnsRow+"\n" {
+		t.Fatalf("full-retention empty range = %q err=%v", raw, err)
 	}
 	if got := StatsCSVFilename("2026-07-19", "2026-10-15"); got != "cpa-key-policy-usage-2026-07-19_2026-10-15.csv" {
 		t.Fatalf("filename = %q", got)

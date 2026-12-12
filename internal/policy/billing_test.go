@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -256,6 +257,48 @@ func TestRecordUsageResultsAndHealth(t *testing.T) {
 	// counters must not move.
 	if got := store.Health(); (func() HealthSnapshot { got.LastFlushAt = ""; return got })() != want {
 		t.Fatalf("disabled plugin touched health counters: %+v", got)
+	}
+}
+
+func TestPerCallBillsGeminiNativeImageGeneration(t *testing.T) {
+	loc := mustShanghai(t)
+	clock := newTestClock(time.Date(2026, 12, 11, 21, 0, 0, 0, loc))
+	key := testKey(t, "agy", "cpa_agy")
+	store := newStore(t, clock, []KeyConfig{key}, []ModelPrice{
+		perCallPrice("gemini-nano-banana-3", "gemini", 2.4),
+		tokenPrice("gemini-4-carbon", "gemini", 4, 20),
+	})
+	headers := http.Header{"X-Goog-Api-Key": []string{"cpa_agy"}}
+	path := "/v1beta/models/gemini-3.1-flash-image:generateContent"
+	if decision := store.Authenticate("POST", path, headers, nil); !decision.Allowed || !decision.Deferred {
+		t.Fatalf("generation auth = %+v", decision)
+	}
+	// CPA reports the Gemini route pattern to the interceptor, not the URL.
+	if denial := store.AdmitIntercepted(headers, "/v1beta/models/*action", "trace-img"); denial != nil {
+		t.Fatalf("image admission = %+v", denial)
+	}
+	// The usage record names the upstream model, not the id the client asked for.
+	image := UsageEvent{TraceID: "trace-img", Provider: "gemini", Model: "gemini-nano-banana-3", APIKey: "agy", Detail: UsageDetail{InputTokens: 37, OutputTokens: 2868}}
+	if got := store.RecordUsage(image); got != UsageRecorded {
+		t.Fatalf("image record = %q", got)
+	}
+	if got := store.RecordUsage(image); got != UsageUnmeteredPerCall {
+		t.Fatalf("second record with the same trace = %q, want unmetered", got)
+	}
+	// A text model on the same route stays token-billed.
+	if denial := store.AdmitIntercepted(headers, "/v1beta/models/*action", "trace-text"); denial != nil {
+		t.Fatalf("text admission = %+v", denial)
+	}
+	text := UsageEvent{TraceID: "trace-text", Provider: "gemini", Model: "gemini-4-carbon", APIKey: "agy", Detail: UsageDetail{InputTokens: 1_000_000}}
+	if got := store.RecordUsage(text); got != UsageRecorded {
+		t.Fatalf("text record = %q", got)
+	}
+	_, history, _ := store.UsageHistoryFor("agy", 1)
+	if got := history[0].ByModel["gemini-nano-banana-3"]; got != usdTotals(1, 0, 0, 0, 0, 0, 2_400_000_000, 0, 0) {
+		t.Fatalf("image bucket = %+v", got)
+	}
+	if got := history[0].ByModel["gemini-4-carbon"]; got.TotalUSD != 4 || got.CallCount != 1 {
+		t.Fatalf("text bucket = %+v", got)
 	}
 }
 

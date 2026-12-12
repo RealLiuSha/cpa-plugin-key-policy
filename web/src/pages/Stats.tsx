@@ -13,7 +13,7 @@ import type { LedgerHealth, StatsKey, StatsModel, StatsReport, StatsTotals } fro
 
 // One day is "today": the report ends on the current natural day, so a range of
 // 1 covers only that day. The page opens on it.
-const STATS_RANGES = [1, 7, 30, 90] as const;
+const STATS_RANGES = [1, 7, 30, 90, 365] as const;
 type StatsRange = (typeof STATS_RANGES)[number];
 const DEFAULT_STATS_RANGE: StatsRange = 1;
 
@@ -127,8 +127,6 @@ function KeyName({ entry, returnTo }: { entry: StatsKey; returnTo: string }) {
   );
 }
 
-// The key search filters the rows already loaded, which are the top keys of
-// the range when keys_truncated is set.
 function matchesKey(entry: StatsKey, needle: string): boolean {
   return [entry.id, entry.name].some((value) => value.toLocaleLowerCase().includes(needle));
 }
@@ -211,9 +209,6 @@ function StatsBody({ report, returnTo, query, search, onClearSearch }: {
                 placeholder={t("stats.keySearch")}
                 aria-label={t("stats.keySearch")}
               />
-              {report.keys_truncated && (
-                <p className="notice" role="note">{t("stats.keysTruncated", { shown: formatCount(report.keys.length), total: formatCount(report.keys_total) })}</p>
-              )}
             </div>
           </UsageTable>
         </>

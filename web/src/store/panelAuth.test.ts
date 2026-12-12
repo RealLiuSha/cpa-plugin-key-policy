@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  _resetKeyCache,
   obfuscateData,
   deobfuscateData,
   readPanelAuth,
@@ -8,6 +7,12 @@ import {
 } from "./panelAuth";
 
 const STORAGE_KEY = "cli-proxy-auth";
+
+// Written by Management Center v1.27.0 on host localhost:3000 (jsdom's
+// default) for apiBase http://127.0.0.1:8317, key secret-xyz, remember
+// password checked.
+const PANEL_V2_BLOB =
+  "enc::v2::GE4aWREGClpDVkMRGUQ1BBEQSwAYGxEXBUhKAkJGWFxRSVVSXVVbUl1fTV9WV1JeUVcGAQxDBDkKAVsXQwMMTgUAFlgRQ0BRSUEHFwhIHhYKADEGFg8bABEFTlIbAQFfHxJDVREaDF8mFx0LEEIPUlNDAgkOWUtJXwETBgcwEEQfECsTFQJHRgIaDw0RRE0FEUhAWV9eQVZZUA==";
 
 // Build a panel-style persisted auth blob: zustand persist envelope
 // {state, version} serialized to JSON, then obfuscated with the shared algo.
@@ -36,12 +41,10 @@ describe("readPanelAuth", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    _resetKeyCache();
   });
 
   afterEach(() => {
     localStorage.clear();
-    _resetKeyCache();
     // Restore embedded state.
     Object.defineProperty(window, "self", { value: realSelf, configurable: true });
     Object.defineProperty(window, "top", { value: realTop, configurable: true });
@@ -69,6 +72,21 @@ describe("readPanelAuth", () => {
       apiBase: "http://127.0.0.1:8317",
       managementKey: "secret-xyz",
     });
+  });
+
+  it("reads the blob the current panel writes", () => {
+    setEmbedded(true);
+    localStorage.setItem(STORAGE_KEY, PANEL_V2_BLOB);
+    expect(readPanelAuth()).toEqual({
+      apiBase: "http://127.0.0.1:8317",
+      managementKey: "secret-xyz",
+    });
+  });
+
+  it("ignores the pre-v1.27.0 panel format", () => {
+    setEmbedded(true);
+    localStorage.setItem(STORAGE_KEY, "enc::v1::" + PANEL_V2_BLOB.slice("enc::v2::".length));
+    expect(readPanelAuth()).toBeNull();
   });
 
   it("returns null when managementKey is empty (remember password unchecked)", () => {

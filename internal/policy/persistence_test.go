@@ -270,8 +270,8 @@ func TestRetentionEvictionRewritesHistoryWithoutNewClosedDays(t *testing.T) {
 	if err := store.FlushUsage(); err != nil {
 		t.Fatal(err)
 	}
-	// 2026-10-10 falls out of the 90-day window; nothing was recorded since.
-	clock.Set(time.Date(2027, 1, 8, 9, 0, 0, 0, loc))
+	// 2026-10-10 falls out of the retention window; nothing was recorded since.
+	clock.Set(time.Date(2026, 10, 10+UsageRetentionDays, 9, 0, 0, 0, loc))
 	if err := store.FlushUsage(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestRetentionEvictionRewritesHistoryWithoutNewClosedDays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dataset.Through != "2027-01-07" || len(dataset.Keys["a"].Days) != 0 || len(dataset.Keys["b"].Days) != 0 {
+	if dataset.Through != shiftDate("2026-10-09", UsageRetentionDays) || len(dataset.Keys["a"].Days) != 0 || len(dataset.Keys["b"].Days) != 0 {
 		t.Fatalf("history after retention = through %s keys %+v", dataset.Through, dataset.Keys)
 	}
 }

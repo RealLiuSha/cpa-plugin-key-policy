@@ -188,8 +188,9 @@ func pricedCalls(calls, unpriced int64, rowPriced bool) bool {
 	return unpriced == 0
 }
 
-// UsageHistoryFor returns the key's last days (1..90, default 30) with a
-// computed daily total and the per-model buckets; missing days are zero.
+// UsageHistoryFor returns the key's last days (1..UsageRetentionDays, default
+// 30) with a computed daily total and the per-model buckets; missing days are
+// zero.
 func (s *Store) UsageHistoryFor(keyID string, days int) (KeyConfig, []UsageHistoryDay, bool) {
 	key := s.findByID(keyID)
 	if key == nil {

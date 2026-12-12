@@ -17,7 +17,7 @@ func (a *App) stats(days int) ManagementResponse {
 }
 
 // statsExport answers GET /stats/export?from=&to= with a CSV attachment. A
-// range over 92 days or 200000 rows is refused with 413 range_too_large.
+// range over the retained days or 200000 rows is refused with 413 range_too_large.
 func (a *App) statsExport(from, to string) ManagementResponse {
 	body, err := a.store.StatsCSV(from, to)
 	switch {

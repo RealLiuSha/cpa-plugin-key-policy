@@ -10,7 +10,7 @@ import (
 
 // UsageRetentionDays is how many natural days of per-model consumption each
 // key keeps, today included. Quota cycles do not depend on it.
-const UsageRetentionDays = 90
+const UsageRetentionDays = 365
 
 const (
 	usageFlushInterval = 15 * time.Second
@@ -644,8 +644,8 @@ func (l *usageLedger) visitRange(from, to string, visit func(id, date, model str
 	}
 	l.mu.Lock()
 	l.evictExpiredLocked(l.now())
-	// Sized for the most days each key can have in range, so a 90-day scan
-	// over a thousand keys does not regrow the slice while holding the lock.
+	// Sized for the most days each key can have in range, so a full-retention
+	// scan over a thousand keys does not regrow the slice while holding the lock.
 	size := 0
 	for _, usage := range l.entries {
 		size += min(len(usage.Days), span)

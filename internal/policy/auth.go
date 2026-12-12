@@ -91,10 +91,11 @@ func (s *Store) Authenticate(method, path string, headers http.Header, query map
 }
 
 // AdmitIntercepted runs the admission that authentication deferred, for a
-// request CPA is about to send upstream. On a media generation route the
-// admitted request's trace id is remembered so its usage record can be
-// billed per call. Requests whose key is not in the headers were already
-// admitted during authentication.
+// request CPA is about to send upstream. On a media generation route or a
+// Gemini native model route the admitted request's trace id is remembered so
+// its usage record can be billed per call. Requests whose key is not in the
+// headers were already admitted during authentication; a Gemini image call
+// made with a query-string key is therefore left unmetered.
 func (s *Store) AdmitIntercepted(headers http.Header, requestPath, traceID string) *Denial {
 	s.lifecycleMu.RLock()
 	defer s.lifecycleMu.RUnlock()
@@ -108,7 +109,7 @@ func (s *Store) AdmitIntercepted(headers http.Header, requestPath, traceID strin
 	if denial := s.admit(key, requestPath, true); denial != nil {
 		return denial
 	}
-	if traceID != "" && isMediaGenerationPath(requestPath) {
+	if traceID != "" && isPerCallTracedPath(requestPath) {
 		s.mu.RLock()
 		traces := s.mediaTraces
 		s.mu.RUnlock()

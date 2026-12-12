@@ -40,8 +40,6 @@ function report(days: number, overrides: Partial<StatsReport> = {}): StatsReport
       { ...zero, id: "ak-1", name: "Alice", deleted: false, charged_usd: 100, calls: 9000 },
       { ...zero, id: "ak-gone", name: "", deleted: true, charged_usd: 23, calls: 400 },
     ],
-    keys_total: 2,
-    keys_truncated: false,
     unpriced_models: [{ name: "gpt-6-terra", calls: 12, last_seen: "2026-10-16" }],
     ...overrides,
   };
@@ -182,19 +180,17 @@ describe("Stats page", () => {
     expect(qualified.textContent).toContain("usage.unpricedQualified");
   });
 
-  it("reloads on a range switch and says when the key list is truncated", async () => {
-    vi.mocked(fetchStats).mockImplementation(async (days) => report(days, days === 90 ? {
-      keys: Array.from({ length: 200 }, (_, index) => ({ ...zero, id: `ak-${index}`, name: "", deleted: false, charged_usd: 1, calls: 1 })),
-      keys_total: 223,
-      keys_truncated: true,
+  it("reloads on a range switch and lists every key", async () => {
+    vi.mocked(fetchStats).mockImplementation(async (days) => report(days, days === 365 ? {
+      keys: Array.from({ length: 223 }, (_, index) => ({ ...zero, id: `ak-${index}`, name: "", deleted: false, charged_usd: 1, calls: 1 })),
     } : {}));
     await renderPage();
-    await act(async () => { button("usage.rangeDays 90").click(); await tick(); });
-    expect(fetchStats).toHaveBeenLastCalledWith(90);
-    expect(button("usage.rangeDays 90").getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelectorAll(".usage-chart-bar")).toHaveLength(90);
-    expect(section("stats-keys").querySelector('[role="note"]')?.textContent).toBe("stats.keysTruncated 200 223");
-    expect(section("stats-keys").querySelectorAll("tbody tr")).toHaveLength(200);
+    await act(async () => { button("usage.rangeDays 365").click(); await tick(); });
+    expect(fetchStats).toHaveBeenLastCalledWith(365);
+    expect(button("usage.rangeDays 365").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelectorAll(".usage-chart-bar")).toHaveLength(365);
+    expect(section("stats-keys").querySelector('[role="note"]')).toBeNull();
+    expect(section("stats-keys").querySelectorAll("tbody tr")).toHaveLength(223);
   });
 
   it("searches the loaded keys, keeps the search across a range switch and returns to it", async () => {
@@ -235,7 +231,7 @@ describe("Stats page", () => {
   });
 
   it("shows an empty state without chart or tables and keeps export off", async () => {
-    vi.mocked(fetchStats).mockResolvedValue(report(7, { totals: zero, models: [], keys: [], keys_total: 0, unpriced_models: [] }));
+    vi.mocked(fetchStats).mockResolvedValue(report(7, { totals: zero, models: [], keys: [], unpriced_models: [] }));
     await renderPage();
     expect(section("stats-empty").textContent).toBe("stats.empty");
     expect(section("stats-trend")).toBeNull();

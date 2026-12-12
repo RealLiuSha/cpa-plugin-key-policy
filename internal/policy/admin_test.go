@@ -218,7 +218,7 @@ func TestStatsAggregatesDaysModelsAndKeys(t *testing.T) {
 	if len(stats.Models) != 2 || stats.Models[0].Name != "gpt-5.6" || !stats.Models[0].Priced || stats.Models[1].Name != "unknown-model" || stats.Models[1].Priced {
 		t.Fatalf("models = %+v", stats.Models)
 	}
-	if len(stats.Keys) != 2 || stats.Keys[0].ID != "k2" || stats.Keys[0].Name != "k2" || stats.Keys[1].Name != "Alice" || stats.KeysTotal != 2 || stats.KeysTruncated {
+	if len(stats.Keys) != 2 || stats.Keys[0].ID != "k2" || stats.Keys[0].Name != "k2" || stats.Keys[1].Name != "Alice" {
 		t.Fatalf("keys = %+v", stats.Keys)
 	}
 	if len(stats.UnpricedModels) != 1 || stats.UnpricedModels[0] != (UnpricedModel{Name: "unknown-model", Calls: 1, LastSeen: "2026-10-10"}) {
@@ -231,7 +231,7 @@ func TestStatsAggregatesDaysModelsAndKeys(t *testing.T) {
 	if stats = store.Stats(0); len(stats.Days) != 30 {
 		t.Fatalf("default range = %d days", len(stats.Days))
 	}
-	if stats = store.Stats(365); len(stats.Days) != UsageRetentionDays || stats.From != "2026-07-13" {
+	if stats = store.Stats(UsageRetentionDays + 1); len(stats.Days) != UsageRetentionDays || stats.From != shiftDate("2026-10-10", 1-UsageRetentionDays) {
 		t.Fatalf("capped range = %d days from %s", len(stats.Days), stats.From)
 	}
 }
