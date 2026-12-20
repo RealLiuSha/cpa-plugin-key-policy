@@ -177,10 +177,11 @@ func detectLayout(doc *yaml.Node, raw []byte) (configLayout, bool) {
 
 // configKeyNodes indexes the API keys of a parsed config.yaml by auth_index
 // as ReadCPAConfig does: a family under the v8 api-keys mapping replaces the
-// older list, and of several keys with one auth_index the first counts.
+// older list, a v8 group's connection-pool is merged with each key's, and of
+// several keys with one auth_index the first counts.
 func configKeyNodes(root *yaml.Node) map[string]keyNode {
 	out := map[string]keyNode{}
-	add := func(prefix, base, apiKey string, key keyNode) {
+	add := func(prefix, base, apiKey string, pool *cpaPool, key keyNode) {
 		base, apiKey = strings.TrimSpace(base), strings.TrimSpace(apiKey)
 		if prefix == "meta-api-key" && base == "" {
 			base = metaDefaultBaseURL
@@ -188,7 +189,7 @@ func configKeyNodes(root *yaml.Node) map[string]keyNode {
 		if apiKey == "" {
 			return
 		}
-		if index := authIndexFor(prefix, base, apiKey); out[index].fields == nil {
+		if index := authIndexFor(prefix, base, apiKey, pool); out[index].fields == nil {
 			out[index] = key
 		}
 	}
@@ -207,9 +208,10 @@ func configKeyNodes(root *yaml.Node) map[string]keyNode {
 				if isNull(inherited) || inherited.Kind != yaml.SequenceNode || len(inherited.Content) == 0 {
 					inherited = nil
 				}
+				groupPool := poolAt(group)
 				for ki, key := range keys.Content {
 					if key.Kind == yaml.MappingNode {
-						add(family.prefix, scalarValue(group, "base-url"), scalarValue(key, "api-key"),
+						add(family.prefix, scalarValue(group, "base-url"), scalarValue(key, "api-key"), groupPool.withKey(poolAt(key)),
 							keyNode{fields: key, inherited: inherited, path: []any{"api-keys", family.kind, gi, "keys", ki}})
 					}
 				}
@@ -222,11 +224,25 @@ func configKeyNodes(root *yaml.Node) map[string]keyNode {
 		}
 		for ei, entry := range entries.Content {
 			if entry.Kind == yaml.MappingNode {
-				add(family.prefix, scalarValue(entry, "base-url"), scalarValue(entry, "api-key"), keyNode{fields: entry, path: []any{family.prefix, ei}})
+				add(family.prefix, scalarValue(entry, "base-url"), scalarValue(entry, "api-key"), poolAt(entry), keyNode{fields: entry, path: []any{family.prefix, ei}})
 			}
 		}
 	}
 	return out
+}
+
+// poolAt decodes the connection-pool block of an entry, group or key as
+// ReadCPAConfig does; nil when it has none or sets it to null.
+func poolAt(m *yaml.Node) *cpaPool {
+	node := mappingValue(m, "connection-pool")
+	if isNull(node) {
+		return nil
+	}
+	var pool cpaPool
+	if err := node.Decode(&pool); err != nil && !isTypeError(err) {
+		return nil
+	}
+	return &pool
 }
 
 // edit adds or removes the entry naming model in the key's own

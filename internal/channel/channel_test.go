@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -712,6 +714,155 @@ xai-api-key: not-a-list-secret
 	}
 	if _, err := ReadCPAConfig(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Fatal("a missing config read without error")
+	}
+}
+
+// A connection-pool block changes a credential's auth_index and ID. The
+// wanted values are what CPA v8.1.31 (4bcc50d0f) synthesizes for these
+// files: config.LoadConfig, then the config synthesizer and EnsureIndex.
+func TestReadCPAConfigFollowsConnectionPools(t *testing.T) {
+	type ids struct{ index, id string }
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want map[string]ids
+	}{
+		{
+			name: "v8 layout",
+			yaml: `config-version: 8
+access:
+  api-keys: [client-key]
+api-keys:
+  codex:
+    - name: pooled
+      base-url: https://pooled.example/v1
+      prefix: hub
+      headers: {X-Team: red}
+      connection-pool: {idle-conn-timeout: "60s"}
+      keys:
+        - api-key: inherits-key
+        - api-key: merges-key
+          connection-pool: {max-idle-conns-per-host: 4}
+        - api-key: null-key
+          connection-pool: ~
+        - api-key: disables-key
+          connection-pool: {enabled: false}
+        - api-key: blank-idle-key
+          connection-pool: {idle-conn-timeout: ""}
+    - name: key-only
+      base-url: https://keyonly.example/v1
+      keys:
+        - api-key: empty-block-key
+          connection-pool: {}
+        - api-key: unpooled-key
+  claude:
+    - name: claude
+      base-url: https://claude.example
+      connection-pool: {}
+      keys: [{api-key: claude-key}]
+  gemini:
+    - name: gemini
+      base-url: https://gemini.example
+      connection-pool: {enabled: true, idle-conn-timeout: " 90s ", max-idle-conns-per-host: 3}
+      keys: [{api-key: gemini-key}]
+  xai:
+    - name: xai
+      base-url: https://xai.example/v1
+      connection-pool: {idle-conn-timeout: 30s}
+      keys: [{api-key: xai-key}]
+  meta:
+    - name: meta
+      connection-pool: {max-idle-conns-per-host: 2}
+      keys: [{api-key: meta-key}]
+  openai-compatibility:
+    - name: Relay
+      base-url: https://relay.example/v1
+      connection-pool: {idle-conn-timeout: 60s}
+      keys:
+        - api-key: compat-inherits
+        - api-key: compat-merges
+          connection-pool: {max-idle-conns-per-host: 5}
+        - api-key: compat-blank-idle
+          connection-pool: {idle-conn-timeout: ""}
+`,
+			want: map[string]ids{
+				"inherits-key":      {"8fa0932593cb8924", "codex:apikey:6a7516fd9302"},
+				"merges-key":        {"fc1cab0658d33caa", "codex:apikey:8cea641da1df"},
+				"null-key":          {"0d9b5838604d17ba", "codex:apikey:c23e08797a08"},
+				"disables-key":      {"ff40f72f44ee7349", "codex:apikey:986dcede8532"},
+				"blank-idle-key":    {"9b08d13a5c6accc6", "codex:apikey:daa2e151bc4e"},
+				"empty-block-key":   {"a35c89479007c94e", "codex:apikey:132ca2329fe4"},
+				"unpooled-key":      {"23215b1e72dae4d2", "codex:apikey:c89b34cc396f"},
+				"claude-key":        {"ad9d3b2ba3cbc749", "claude:apikey:ab180d34e417"},
+				"gemini-key":        {"ebf7fa6a9514a2b8", "gemini:apikey:d4b9eb9c54d9"},
+				"xai-key":           {"abb484d847c4ed1b", "xai:apikey:318859e4b1bc"},
+				"meta-key":          {"b17f88c18859f11b", "meta:apikey:a67aba1921c9"},
+				"compat-inherits":   {"665a6a8e4102d4a3", "openai-compatibility:relay:4d2bfbe5f771"},
+				"compat-merges":     {"bcc50905e5637d86", "openai-compatibility:relay:f9982032dbef"},
+				"compat-blank-idle": {"1e8b8200e8e078e7", "openai-compatibility:relay:376e63cb98b7"},
+			},
+		},
+		{
+			name: "older layout",
+			yaml: `api-keys: [client-key]
+codex-api-key:
+  - api-key: legacy-pooled
+    base-url: https://legacy.example/v1
+    connection-pool: {idle-conn-timeout: 45s, max-idle-conns-per-host: 1}
+  - api-key: legacy-plain
+    base-url: https://legacy.example/v1
+claude-api-key:
+  - api-key: legacy-claude
+    connection-pool: {}
+openai-compatibility:
+  - name: relay
+    base-url: https://relay.example
+    connection-pool: {enabled: true}
+    api-key-entries:
+      - api-key: legacy-compat
+        connection-pool: {idle-conn-timeout: 20s}
+`,
+			want: map[string]ids{
+				"legacy-pooled": {"bec72569f7d15455", "codex:apikey:5bf35dded3c1"},
+				"legacy-plain":  {"adebdf3f74d26e64", "codex:apikey:ce1289eb9381"},
+				"legacy-claude": {"df599ddafe376eab", "claude:apikey:28ff45f492a7"},
+				"legacy-compat": {"29c5077d33575681", "openai-compatibility:relay:67ccbdffafdf"},
+			},
+		},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		credentials, err := ReadCPAConfig(path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := make(map[string]ids, len(credentials))
+		for index, c := range credentials {
+			got[c.APIKey] = ids{index, c.ID}
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s:\n got %v\nwant %v", tc.name, got, tc.want)
+		}
+
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(tc.yaml), &doc); err != nil {
+			t.Fatal(err)
+		}
+		editable := map[string]bool{}
+		for key := range configKeyNodes(doc.Content[0]) {
+			editable[key] = true
+		}
+		wantEditable := map[string]bool{}
+		for _, w := range tc.want {
+			if !strings.HasPrefix(w.id, "openai-compatibility:") {
+				wantEditable[w.index] = true
+			}
+		}
+		if !reflect.DeepEqual(editable, wantEditable) {
+			t.Fatalf("%s: editable keys\n got %v\nwant %v", tc.name, editable, wantEditable)
+		}
 	}
 }
 

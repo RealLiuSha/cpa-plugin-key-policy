@@ -44,6 +44,18 @@ python3 scripts/publish.py \
 
 ## 本次变化
 
+### 0.34.0：渠道编号算上 CPA 的连接池设置
+
+相对 0.33.0 的变化。
+
+- 起因：CPA 从 8643ea56d（2026-11-01，v8.1.x 已含）起，把 api-keys 条目最终生效的 `connection-pool` 块拼进凭据的 auth_index 和 ID，写成 `{}` 也算。插件从 config.yaml 自己推算编号时没算这一段，所以条目一开连接池，渠道名称、统计、巡检名单、原生搜索写回 `excluded-models`、检测按 ID 查模型都会对不上。
+- 现在按 CPA 的规则算上连接池：
+  - v8 分组：分组的块和 key 的块逐字段合并，key 写了的字段（包括空字符串）覆盖分组的。
+  - openai-compatibility：key 的块里没设或留空的字段，沿用提供商那一级的块。
+  - 本地用 CPA v8.1.31（4bcc50d0f）的 LoadConfig、合成器和 EnsureIndex 对照过，见 `TestReadCPAConfigFollowsConnectionPools`。
+- 影响：开连接池或改连接池参数之后，这些渠道在 CPA 里就换了新编号。旧编号下的名称、统计和巡检名单不会自动搬过去，要按新编号重新设名称、改巡检名单。没写连接池的配置，编号和 0.33.0 一样。
+- 数据格式、配置和管理接口都不变，回滚只换插件。回滚前先去掉 config.yaml 里的连接池，否则编号又会对不上。
+
 ### 0.33.0：Gemini 原生出图按次计费
 
 相对 0.32.0 的变化。

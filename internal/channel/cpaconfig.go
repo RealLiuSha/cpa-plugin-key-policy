@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -60,11 +61,11 @@ func (g *cpaGroupedKeys) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // cpaEntry decodes the fields that matter in every credential layout: an
-// older entry (api-key, base-url, proxy-url, prefix, headers and
-// excluded-models), a v8 group (name, base-url, keys and the proxy-url,
-// prefix, headers and excluded-models its keys share) and an
-// openai-compatibility provider (name, disabled, plus api-key-entries in the
-// older layout or keys in v8).
+// older entry (api-key, base-url, proxy-url, prefix, headers,
+// excluded-models and connection-pool), a v8 group (name, base-url, keys and
+// the proxy-url, prefix, headers, excluded-models and connection-pool its
+// keys share) and an openai-compatibility provider (name, disabled,
+// connection-pool, plus api-key-entries in the older layout or keys in v8).
 type cpaEntry struct {
 	Name           string            `yaml:"name"`
 	APIKey         string            `yaml:"api-key"`
@@ -74,9 +75,88 @@ type cpaEntry struct {
 	Headers        map[string]string `yaml:"headers"`
 	ExcludedModels []string          `yaml:"excluded-models"`
 	Models         []cpaModel        `yaml:"models"`
+	ConnectionPool *cpaPool          `yaml:"connection-pool"`
 	Disabled       bool              `yaml:"disabled"`
 	Keys           []cpaKey          `yaml:"keys"`
 	APIKeyEntries  []cpaKey          `yaml:"api-key-entries"`
+}
+
+// cpaPool is a connection-pool block. CPA appends the block a credential
+// ends up with, even an empty one, to the seeds of its auth_index and ID, so
+// pooling a key or changing how gives it new ones. A field is nil when the
+// block leaves it out or sets it to null.
+type cpaPool struct {
+	Enabled             *bool   `yaml:"enabled"`
+	IdleConnTimeout     *string `yaml:"idle-conn-timeout"`
+	MaxIdleConnsPerHost *int    `yaml:"max-idle-conns-per-host"`
+}
+
+// withKey is the block a key of a v8 group ends up with: CPA merges the
+// key's block onto the group's field by field before decoding, so every field
+// the key sets, an empty string included, replaces the group's.
+func (group *cpaPool) withKey(key *cpaPool) *cpaPool {
+	if key == nil {
+		return group
+	}
+	if group == nil {
+		return key
+	}
+	merged := *group
+	if key.Enabled != nil {
+		merged.Enabled = key.Enabled
+	}
+	if key.IdleConnTimeout != nil {
+		merged.IdleConnTimeout = key.IdleConnTimeout
+	}
+	if key.MaxIdleConnsPerHost != nil {
+		merged.MaxIdleConnsPerHost = key.MaxIdleConnsPerHost
+	}
+	return &merged
+}
+
+// forCompatKey is the block a key of an openai-compatibility provider ends up
+// with: CPA resolves it on the decoded config, where an idle-conn-timeout
+// left blank inherits like an unset field.
+func (provider *cpaPool) forCompatKey(key *cpaPool) *cpaPool {
+	if key == nil {
+		return provider
+	}
+	if provider == nil {
+		return key
+	}
+	merged := *key
+	if merged.Enabled == nil {
+		merged.Enabled = provider.Enabled
+	}
+	if merged.IdleConnTimeout == nil || strings.TrimSpace(*merged.IdleConnTimeout) == "" {
+		merged.IdleConnTimeout = provider.IdleConnTimeout
+	}
+	if merged.MaxIdleConnsPerHost == nil {
+		merged.MaxIdleConnsPerHost = provider.MaxIdleConnsPerHost
+	}
+	return &merged
+}
+
+// seed is the block's part of an auth_index or ID seed as CPA writes it,
+// "" without a block.
+func (p *cpaPool) seed() string {
+	if p == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("pool:")
+	if p.Enabled != nil {
+		b.WriteString(strconv.FormatBool(*p.Enabled))
+	}
+	b.WriteByte(0)
+	if p.IdleConnTimeout != nil {
+		b.WriteString(strings.TrimSpace(*p.IdleConnTimeout))
+	}
+	b.WriteByte(0)
+	if p.MaxIdleConnsPerHost != nil {
+		b.WriteString(strconv.Itoa(*p.MaxIdleConnsPerHost))
+	}
+	return b.String()
 }
 
 // cpaModel is one models entry: the upstream name and the name clients use
@@ -95,15 +175,18 @@ type cpaKey struct {
 	Headers        map[string]string `yaml:"headers"`
 	ExcludedModels *[]string         `yaml:"excluded-models"`
 	Models         *[]cpaModel       `yaml:"models"`
+	ConnectionPool *cpaPool          `yaml:"connection-pool"`
 }
 
 // configKey is one credential CPA builds from an entry, with the proxy-url,
-// prefix, headers, excluded-models and models in effect for it.
+// prefix, headers, excluded-models, models and connection-pool in effect for
+// it.
 type configKey struct {
 	apiKey, proxyURL, prefix string
 	headers                  map[string]string
 	excludedModels           []string
 	models                   []cpaModel
+	pool                     *cpaPool
 }
 
 // configKeyDisabled is the excluded-models entry with which CPA's panel
@@ -119,7 +202,8 @@ const configKeyDisabled = "*"
 //
 // It mirrors how CPA builds credentials: a family present under the v8
 // api-keys mapping replaces the older list of the same family; a v8 group's
-// base-url, proxy-url, prefix and headers apply to each of its keys; entries
+// base-url, proxy-url, prefix and headers apply to each of its keys, and its
+// connection-pool is merged with each key's; entries
 // without a key are skipped, as are codex and xai entries without a
 // base-url, meta keys starting with "dca:" and disabled or base-url-less
 // openai-compatibility providers; a meta entry without a base-url uses
@@ -189,7 +273,7 @@ func familyKeys(kind string, v8 bool, entry cpaEntry) []configKey {
 		// Only a key entry's own proxy-url is part of its ID.
 		out := make([]configKey, 0, len(keys))
 		for _, key := range keys {
-			c := configKey{apiKey: key.APIKey}
+			c := configKey{apiKey: key.APIKey, pool: entry.ConnectionPool.forCompatKey(key.ConnectionPool)}
 			if key.ProxyURL != nil {
 				c.proxyURL = *key.ProxyURL
 			}
@@ -197,7 +281,7 @@ func familyKeys(kind string, v8 bool, entry cpaEntry) []configKey {
 		}
 		return out
 	}
-	shared := configKey{apiKey: entry.APIKey, proxyURL: entry.ProxyURL, prefix: entry.Prefix, headers: entry.Headers, excludedModels: entry.ExcludedModels, models: entry.Models}
+	shared := configKey{apiKey: entry.APIKey, proxyURL: entry.ProxyURL, prefix: entry.Prefix, headers: entry.Headers, excludedModels: entry.ExcludedModels, models: entry.Models, pool: entry.ConnectionPool}
 	if !v8 {
 		return []configKey{shared}
 	}
@@ -205,6 +289,7 @@ func familyKeys(kind string, v8 bool, entry cpaEntry) []configKey {
 	for _, key := range entry.Keys {
 		c := shared
 		c.apiKey = key.APIKey
+		c.pool = entry.ConnectionPool.withKey(key.ConnectionPool)
 		if key.ProxyURL != nil {
 			c.proxyURL = *key.ProxyURL
 		}
@@ -243,9 +328,15 @@ func addCredential(credentials map[string]Credential, kind, prefix string, entry
 	if key == "" {
 		return
 	}
-	index := authIndexFor(prefix, base, key)
+	index := authIndexFor(prefix, base, key, c.pool)
 	if _, exists := credentials[index]; exists {
 		return
+	}
+	withPool := func(parts ...string) []string {
+		if seed := c.pool.seed(); seed != "" {
+			return append(parts, seed)
+		}
+		return parts
 	}
 	credential := Credential{AuthIndex: index, Kind: kind, Group: strings.TrimSpace(entry.Name), BaseURL: base, APIKey: key, ProxyURL: strings.TrimSpace(c.proxyURL)}
 	if credential.ProxyURL == "" {
@@ -257,13 +348,13 @@ func addCredential(credentials map[string]Credential, kind, prefix string, entry
 			name = "openai-compatibility"
 		}
 		credential.Provider = compatProviderKey(name)
-		credential.ID = authIDFor("openai-compatibility:"+name, key, base, c.proxyURL)
+		credential.ID = authIDFor("openai-compatibility:"+name, withPool(key, base, c.proxyURL)...)
 	} else {
 		credential.Provider = kind
 		if kind == "interactions" {
 			credential.Provider = "gemini-interactions"
 		}
-		credential.ID = authIDFor(credential.Provider+":apikey", key, base, c.proxyURL, modelPrefix(c.prefix), sortedHeaders(c.headers))
+		credential.ID = authIDFor(credential.Provider+":apikey", withPool(key, base, c.proxyURL, modelPrefix(c.prefix), sortedHeaders(c.headers))...)
 		for _, model := range c.excludedModels {
 			if model = strings.TrimSpace(model); model != "" {
 				credential.ExcludedModels = append(credential.ExcludedModels, model)
@@ -395,9 +486,15 @@ func compatProviderKey(name string) string {
 }
 
 // authIndexFor is CPA's auth_index for a config credential: the first 8
-// bytes of sha256 over "<prefix>:" + base_url + "+" + api_key, in hex.
-func authIndexFor(prefix, baseURL, apiKey string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(prefix + ":" + baseURL + "+" + apiKey)))
+// bytes of sha256 over "<prefix>:" + base_url + "+" + api_key, followed by
+// a NUL and the connection-pool seed when the credential has a block, in
+// hex.
+func authIndexFor(prefix, baseURL, apiKey string, pool *cpaPool) string {
+	seed := prefix + ":" + baseURL + "+" + apiKey
+	if poolSeed := pool.seed(); poolSeed != "" {
+		seed += "\x00" + poolSeed
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(seed)))
 	return hex.EncodeToString(sum[:8])
 }
 
