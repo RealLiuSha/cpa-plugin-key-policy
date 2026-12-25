@@ -1,13 +1,16 @@
-// Package adapt rewrites the request body of one upstream attempt for the
-// channel (CPA credential) the attempt was routed to.
+// Package adapt rewrites the request body of one upstream attempt or the
+// response body of a successful non-streaming execution for the channel (CPA
+// credential) that handled it.
 //
 // CPA calls request.intercept_after once per credential attempt, after it has
 // picked the credential and before its executor translates the request, so a
-// rule here sees the client-format body and its change applies to that
-// attempt only. Rules are code-defined types with fixed parameters: there is
-// no scripting. A channel is identified by CPA's auth_index (16 lowercase hex
-// characters), which survives proxy, prefix and header edits of the
-// credential.
+// request rule sees the client-format body and its change applies to that
+// attempt only. CPA calls response.intercept_after once per successful
+// non-streaming response after translation, so a response rule sees the
+// client-format response body of the winning channel. Rules are code-defined
+// types with fixed parameters: there is no scripting. A channel is identified
+// by CPA's auth_index (16 lowercase hex characters), which survives proxy,
+// prefix and header edits of the credential.
 package adapt
 
 import (
@@ -32,6 +35,15 @@ import (
 	"cpa-key-policy/internal/policy/persist"
 )
 
+// Rule phases.
+const (
+	// PhaseRequest rewrites the client-format request body before an attempt.
+	PhaseRequest = "request"
+	// PhaseResponse rewrites the client-format response body of a successful
+	// non-streaming execution.
+	PhaseResponse = "response"
+)
+
 // Rule types.
 const (
 	// TypeEditsImageField moves the input images of a JSON image edit from
@@ -39,6 +51,10 @@ const (
 	// upstreams require: one image becomes a string, several an array, and
 	// images is removed. Bodies that already carry image are left alone.
 	TypeEditsImageField = "edits_image_field"
+	// TypeGeminiMarkdownImages extracts Markdown data-URI images
+	// (![alt](data:image/...;base64,...)) from non-thought Gemini
+	// candidates[].content.parts[].text into standard inlineData parts.
+	TypeGeminiMarkdownImages = "gemini_markdown_images"
 	// TypeSetField sets a top-level JSON field. Without Overwrite it only
 	// fills a missing field.
 	TypeSetField = "set_field"
@@ -72,7 +88,11 @@ var (
 type Rule struct {
 	ID      string `json:"id"`
 	Channel string `json:"channel"`
-	Type    string `json:"type"`
+	// Phase is "request" or "response". When omitted on input (or on disk for
+	// request rules), it defaults to "request" if the type supports it,
+	// otherwise to the type's sole supported phase.
+	Phase string `json:"phase"`
+	Type  string `json:"type"`
 	// Paths are exact CPA request paths (the request_path metadata, such as
 	// /v1/images/edits). Empty means the type's default paths.
 	Paths []string `json:"paths,omitempty"`
@@ -91,6 +111,7 @@ type Rule struct {
 // RuleType describes a type for the management UI.
 type RuleType struct {
 	Type         string   `json:"type"`
+	Phases       []string `json:"phases"`
 	DefaultPaths []string `json:"default_paths"`
 	NeedsField   bool     `json:"needs_field"`
 	NeedsValue   bool     `json:"needs_value"`
@@ -103,15 +124,17 @@ type Hit struct {
 }
 
 var ruleTypes = []RuleType{
-	{Type: TypeEditsImageField, DefaultPaths: []string{"/v1/images/edits"}},
-	{Type: TypeSetField, DefaultPaths: []string{}, NeedsField: true, NeedsValue: true},
-	{Type: TypeDeleteField, DefaultPaths: []string{}, NeedsField: true},
+	{Type: TypeEditsImageField, Phases: []string{PhaseRequest}, DefaultPaths: []string{"/v1/images/edits"}},
+	{Type: TypeGeminiMarkdownImages, Phases: []string{PhaseResponse}, DefaultPaths: []string{"/v1beta/models/*action"}},
+	{Type: TypeSetField, Phases: []string{PhaseRequest, PhaseResponse}, DefaultPaths: []string{}, NeedsField: true, NeedsValue: true},
+	{Type: TypeDeleteField, Phases: []string{PhaseRequest, PhaseResponse}, DefaultPaths: []string{}, NeedsField: true},
 }
 
 // Types lists the supported rule types in display order.
 func Types() []RuleType {
 	types := slices.Clone(ruleTypes)
 	for i := range types {
+		types[i].Phases = slices.Clone(types[i].Phases)
 		types[i].DefaultPaths = slices.Clone(types[i].DefaultPaths)
 	}
 	return types
@@ -126,21 +149,43 @@ func lookupType(name string) (RuleType, bool) {
 	return RuleType{}, false
 }
 
+func typeNames() string {
+	names := make([]string, len(ruleTypes))
+	for i, ruleType := range ruleTypes {
+		names[i] = ruleType.Type
+	}
+	return strings.Join(names, ", ")
+}
+
+func defaultPhase(spec RuleType) string {
+	if slices.Contains(spec.Phases, PhaseRequest) {
+		return PhaseRequest
+	}
+	return spec.Phases[0]
+}
+
 // action is what a rule does to a body, apart from where it applies.
 type action struct {
+	phase     string
 	kind      string
 	field     string
 	value     json.RawMessage
 	overwrite bool
 }
 
-// newAction validates the type, field, value and overwrite flag of rule and
-// returns them normalized: trimmed field, compact value.
+// newAction validates the type, phase, field, value and overwrite flag of rule
+// and returns them normalized: trimmed field, compact value.
 func newAction(rule Rule) (action, error) {
 	kind := strings.TrimSpace(rule.Type)
 	spec, ok := lookupType(kind)
 	if !ok {
-		return action{}, invalidf("unknown type; use %s, %s or %s", TypeEditsImageField, TypeSetField, TypeDeleteField)
+		return action{}, invalidf("unknown type; use %s", typeNames())
+	}
+	phase := strings.TrimSpace(rule.Phase)
+	if phase == "" {
+		phase = defaultPhase(spec)
+	} else if !slices.Contains(spec.Phases, phase) {
+		return action{}, invalidf("%s does not support phase %q; use %s", kind, phase, strings.Join(spec.Phases, " or "))
 	}
 	field := strings.TrimSpace(rule.Field)
 	switch {
@@ -170,7 +215,7 @@ func newAction(rule Rule) (action, error) {
 	case len(value) > 0:
 		return action{}, invalidf("%s takes no value", kind)
 	}
-	act := action{kind: kind, field: field, overwrite: rule.Overwrite && kind == TypeSetField}
+	act := action{phase: phase, kind: kind, field: field, overwrite: rule.Overwrite && kind == TypeSetField}
 	if compact.Len() > 0 {
 		act.value = compact.Bytes()
 	}
@@ -182,6 +227,8 @@ func (a action) apply(doc map[string]json.RawMessage) bool {
 	switch a.kind {
 	case TypeEditsImageField:
 		return moveEditImages(doc)
+	case TypeGeminiMarkdownImages:
+		return extractGeminiMarkdownImages(doc)
 	case TypeSetField:
 		if current, ok := doc[a.field]; ok && (!a.overwrite || bytes.Equal(current, a.value)) {
 			return false
@@ -302,10 +349,12 @@ func joinArray(values [][]byte) []byte {
 	return append(out, ']')
 }
 
-// Book is an immutable index of the enabled rules by channel, safe for
-// concurrent use by the request path. A nil or zero Book has no rules.
+// Book is an immutable index of the enabled rules by phase and channel, safe
+// for concurrent use by the request and response paths. A nil or zero Book has
+// no rules.
 type Book struct {
-	channels map[string][]bookRule
+	request  map[string][]bookRule
+	response map[string][]bookRule
 }
 
 type bookRule struct {
@@ -315,27 +364,53 @@ type bookRule struct {
 }
 
 func newBook(rules []Rule) *Book {
-	book := &Book{channels: make(map[string][]bookRule)}
+	book := &Book{
+		request:  make(map[string][]bookRule),
+		response: make(map[string][]bookRule),
+	}
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
 		}
-		book.channels[rule.Channel] = append(book.channels[rule.Channel], bookRule{
+		entry := bookRule{
 			id:    rule.ID,
 			paths: rule.Paths,
-			act:   action{kind: rule.Type, field: rule.Field, value: rule.Value, overwrite: rule.Overwrite},
-		})
+			act:   action{phase: rule.Phase, kind: rule.Type, field: rule.Field, value: rule.Value, overwrite: rule.Overwrite},
+		}
+		switch rule.Phase {
+		case PhaseResponse:
+			book.response[rule.Channel] = append(book.response[rule.Channel], entry)
+		default:
+			book.request[rule.Channel] = append(book.request[rule.Channel], entry)
+		}
 	}
 	return book
 }
 
-// Match reports, without allocating, whether any enabled rule of channel
-// applies to path. The request path calls it before decoding the body.
-func (b *Book) Match(channel, path string) bool {
+// HasResponse reports whether any response-phase rule is currently enabled.
+func (b *Book) HasResponse() bool {
+	return b != nil && len(b.response) > 0
+}
+
+func (b *Book) rulesFor(phase, channel string) []bookRule {
 	if b == nil {
-		return false
+		return nil
 	}
-	rules := b.channels[channel]
+	switch phase {
+	case PhaseRequest:
+		return b.request[channel]
+	case PhaseResponse:
+		return b.response[channel]
+	default:
+		return nil
+	}
+}
+
+// Match reports, without allocating, whether any enabled rule of phase and
+// channel applies to path. The request and response paths call it before
+// decoding the body.
+func (b *Book) Match(phase, channel, path string) bool {
+	rules := b.rulesFor(phase, channel)
 	for i := range rules {
 		if slices.Contains(rules[i].paths, path) {
 			return true
@@ -344,20 +419,20 @@ func (b *Book) Match(channel, path string) bool {
 	return false
 }
 
-// Apply runs the matching enabled rules of channel, in rule order, on a
-// client-format JSON body. out is nil when no rule changed the body; applied
-// lists the ids of the rules that did. A body that is not a JSON object is
-// returned unchanged with a nil error. A rewritten body has its top-level
+// Apply runs the matching enabled rules of phase and channel, in rule order,
+// on a client-format JSON body. out is nil when no rule changed the body;
+// applied lists the ids of the rules that did. A body that is not a JSON object
+// is returned unchanged with a nil error. A rewritten body has its top-level
 // keys sorted; every value no rule touched keeps its exact bytes.
-func (b *Book) Apply(channel, path string, body []byte) (out []byte, applied []string, err error) {
-	if !b.Match(channel, path) {
+func (b *Book) Apply(phase, channel, path string, body []byte) (out []byte, applied []string, err error) {
+	if !b.Match(phase, channel, path) {
 		return nil, nil, nil
 	}
 	doc, ok := decodeObject(body)
 	if !ok {
 		return nil, nil, nil
 	}
-	rules := b.channels[channel]
+	rules := b.rulesFor(phase, channel)
 	for i := range rules {
 		if slices.Contains(rules[i].paths, path) && rules[i].act.apply(doc) {
 			applied = append(applied, rules[i].id)
@@ -507,6 +582,7 @@ func normalizeRule(rule Rule) (Rule, error) {
 	return Rule{
 		ID:        strings.TrimSpace(rule.ID),
 		Channel:   channel,
+		Phase:     act.phase,
 		Type:      act.kind,
 		Paths:     paths,
 		Field:     act.field,
@@ -599,10 +675,31 @@ func cloneRule(rule Rule) Rule {
 	return rule
 }
 
-// ruleFile is the on-disk document.
+// ruleFile is the on-disk document read by loadRules.
 type ruleFile struct {
 	Version int    `json:"version"`
 	Rules   []Rule `json:"rules"`
+}
+
+// storedRule omits phase for request rules on disk so a rule file without
+// response rules remains readable by older releases that decode strictly.
+type storedRule struct {
+	ID        string          `json:"id"`
+	Channel   string          `json:"channel"`
+	Phase     string          `json:"phase,omitempty"`
+	Type      string          `json:"type"`
+	Paths     []string        `json:"paths,omitempty"`
+	Field     string          `json:"field,omitempty"`
+	Value     json.RawMessage `json:"value,omitempty"`
+	Overwrite bool            `json:"overwrite,omitempty"`
+	Enabled   bool            `json:"enabled"`
+	Note      string          `json:"note,omitempty"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+type storedRuleFile struct {
+	Version int          `json:"version"`
+	Rules   []storedRule `json:"rules"`
 }
 
 // Manager owns the rule list, its file and the current Book.
@@ -704,11 +801,31 @@ func decodeStrict(raw []byte, target any) error {
 }
 
 func (m *Manager) save(rules []Rule) error {
+	disk := make([]storedRule, len(rules))
+	for i, rule := range rules {
+		phase := ""
+		if rule.Phase != PhaseRequest {
+			phase = rule.Phase
+		}
+		disk[i] = storedRule{
+			ID:        rule.ID,
+			Channel:   rule.Channel,
+			Phase:     phase,
+			Type:      rule.Type,
+			Paths:     rule.Paths,
+			Field:     rule.Field,
+			Value:     rule.Value,
+			Overwrite: rule.Overwrite,
+			Enabled:   rule.Enabled,
+			Note:      rule.Note,
+			UpdatedAt: rule.UpdatedAt,
+		}
+	}
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(ruleFile{Version: fileVersion, Rules: rules}); err != nil {
+	if err := encoder.Encode(storedRuleFile{Version: fileVersion, Rules: disk}); err != nil {
 		return fmt.Errorf("encode adapter rules: %w", err)
 	}
 	if err := persist.AtomicWrite(m.path, buf.Bytes()); err != nil {

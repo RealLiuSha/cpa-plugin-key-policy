@@ -77,6 +77,135 @@ func TestAdapterRewritesOnlyItsChannel(t *testing.T) {
 
 	var listed struct {
 		Rules []struct {
+			ID    string `json:"id"`
+			Phase string `json:"phase"`
+			Hits  struct {
+				Count int64 `json:"count"`
+			} `json:"hits"`
+		} `json:"rules"`
+	}
+	decode(t, managementOK(t, app, http.MethodGet, "/adapters", nil, nil), &listed)
+	if len(listed.Rules) != 1 || listed.Rules[0].Phase != "request" || listed.Rules[0].Hits.Count != 1 {
+		t.Fatalf("rules = %+v", listed.Rules)
+	}
+}
+
+func TestResponseAdapterCorrelatesByRequestID(t *testing.T) {
+	app := newTestApp(t, appOptions{})
+	host := &fakeHost{}
+	app.SetHost(host)
+
+	var geminiCreated, chatCreated struct {
+		Rule struct {
+			ID    string `json:"id"`
+			Phase string `json:"phase"`
+		} `json:"rule"`
+	}
+	decode(t, managementOK(t, app, http.MethodPost, "/adapters", nil, []byte(`{"channel":"`+testChannel+`","type":"gemini_markdown_images","enabled":true}`)), &geminiCreated)
+	decode(t, managementOK(t, app, http.MethodPost, "/adapters", nil, []byte(`{"channel":"`+testChannel+`","phase":"response","type":"set_field","paths":["/v1/chat/completions"],"field":"object","value":"chat.completion","enabled":true}`)), &chatCreated)
+	if geminiCreated.Rule.Phase != "response" || chatCreated.Rule.Phase != "response" {
+		t.Fatalf("created phases = %q / %q", geminiCreated.Rule.Phase, chatCreated.Rule.Phase)
+	}
+
+	// Response rules must be rejected by /adapters/try even on known request paths.
+	if resp := managementCall(t, app, http.MethodPost, "/adapters/try", nil, []byte(`{"rule_id":"`+chatCreated.Rule.ID+`","body":{"model":"gpt-6"}}`)); resp.StatusCode != http.StatusBadRequest || errorCode(t, resp) != "unsupported_phase" {
+		t.Fatalf("try response rule = %d %s", resp.StatusCode, resp.Body)
+	}
+	if host.request != nil {
+		t.Fatalf("try of a response rule must not invoke host.model.execute: %v", host.request)
+	}
+
+	sendAttempt := func(requestID, authIndex, path string, stream bool) {
+		t.Helper()
+		handle(t, app, MethodRequestInterceptAfter, map[string]any{
+			"RequestID": requestID, "TraceID": "a1b2c3d4", "SourceFormat": "gemini", "ToFormat": "gemini",
+			"Model": "gemini-nano-banana-3", "RequestedModel": "gemini-nano-banana-3", "Stream": stream,
+			"Headers": http.Header{}, "Body": []byte(`{"contents":[{"role":"user","parts":[{"text":"cat"}]}]}`),
+			"Metadata": map[string]any{"request_path": path, "selected_auth_index": authIndex},
+		})
+	}
+	// Realistic CPA response frame: Kind and RequestID first, and Metadata does
+	// NOT contain selected_auth_index because conductor clones Metadata per attempt.
+	sendResponse := func(kind, requestID string, body []byte) []byte {
+		t.Helper()
+		type hostResponseFrame struct {
+			Kind            string         `json:"Kind,omitempty"`
+			RequestID       string         `json:"RequestID"`
+			SourceFormat    string         `json:"SourceFormat"`
+			Model           string         `json:"Model"`
+			RequestedModel  string         `json:"RequestedModel"`
+			Stream          bool           `json:"Stream"`
+			RequestHeaders  http.Header    `json:"RequestHeaders"`
+			ResponseHeaders http.Header    `json:"ResponseHeaders"`
+			OriginalRequest []byte         `json:"OriginalRequest"`
+			RequestBody     []byte         `json:"RequestBody"`
+			Body            []byte         `json:"Body"`
+			StatusCode      int            `json:"StatusCode"`
+			Metadata        map[string]any `json:"Metadata"`
+		}
+		var out ResponseInterceptResponse
+		decode(t, handle(t, app, MethodResponseInterceptAfter, hostResponseFrame{
+			Kind:           kind,
+			RequestID:      requestID,
+			SourceFormat:   "gemini",
+			Model:          "gemini-nano-banana-3",
+			RequestedModel: "gemini-nano-banana-3",
+			Body:           body,
+			StatusCode:     http.StatusOK,
+			Metadata:       map[string]any{"request_path": "/v1beta/models/*action"},
+		}), &out)
+		return out.Body
+	}
+
+	mdResp := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"![image](data:image/jpeg;base64,/9j/4AAQ)"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":10}}`)
+	sendAttempt("req-ok", testChannel, "/v1beta/models/*action", false)
+	rewritten := sendResponse("execution", "req-ok", mdResp)
+	want := `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/jpeg","data":"/9j/4AAQ"}}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":10}}`
+	if string(rewritten) != want {
+		t.Fatalf("rewritten response = %s\nwant = %s", rewritten, want)
+	}
+	// Correlation entry is consumed once.
+	if again := sendResponse("execution", "req-ok", mdResp); again != nil {
+		t.Fatalf("duplicate response for consumed RequestID was rewritten: %s", again)
+	}
+
+	// Failover from matching channel to non-matching channel clears the entry.
+	sendAttempt("req-failover-out", testChannel, "/v1beta/models/*action", false)
+	sendAttempt("req-failover-out", "fedcba9876543210", "/v1beta/models/*action", false)
+	if body := sendResponse("execution", "req-failover-out", mdResp); body != nil {
+		t.Fatalf("failover onto non-matching channel was rewritten: %s", body)
+	}
+
+	// Failover from non-matching channel to matching channel records the winner.
+	sendAttempt("req-failover-in", "fedcba9876543210", "/v1beta/models/*action", false)
+	sendAttempt("req-failover-in", testChannel, "/v1beta/models/*action", false)
+	if body := sendResponse("execution", "req-failover-in", mdResp); string(body) != want {
+		t.Fatalf("failover onto matching channel = %s", body)
+	}
+
+	// count_tokens is never rewritten and clears its correlation entry.
+	sendAttempt("req-ct", testChannel, "/v1beta/models/*action", false)
+	if body := sendResponse("count_tokens", "req-ct", mdResp); body != nil {
+		t.Fatalf("count_tokens was rewritten: %s", body)
+	}
+	if app.responseTargets.has("req-ct") {
+		t.Fatal("count_tokens left correlation entry behind")
+	}
+
+	// Older hosts that omit Kind do not run response adapter rules.
+	sendAttempt("req-old-host", testChannel, "/v1beta/models/*action", false)
+	if body := sendResponse("", "req-old-host", mdResp); body != nil {
+		t.Fatalf("empty-Kind response was rewritten: %s", body)
+	}
+
+	// Streaming requests are not correlated.
+	sendAttempt("req-stream", testChannel, "/v1beta/models/*action", true)
+	if app.responseTargets.has("req-stream") {
+		t.Fatal("streaming attempt stored correlation entry")
+	}
+
+	var listed struct {
+		Rules []struct {
 			ID   string `json:"id"`
 			Hits struct {
 				Count int64 `json:"count"`
@@ -84,9 +213,124 @@ func TestAdapterRewritesOnlyItsChannel(t *testing.T) {
 		} `json:"rules"`
 	}
 	decode(t, managementOK(t, app, http.MethodGet, "/adapters", nil, nil), &listed)
-	if len(listed.Rules) != 1 || listed.Rules[0].Hits.Count != 1 {
-		t.Fatalf("rules = %+v", listed.Rules)
+	hits := map[string]int64{}
+	for _, r := range listed.Rules {
+		hits[r.ID] = r.Hits.Count
 	}
+	if hits[geminiCreated.Rule.ID] != 2 {
+		t.Fatalf("gemini rule hits = %d, want 2", hits[geminiCreated.Rule.ID])
+	}
+}
+
+func TestResponseTargetsExpiryAndCapacity(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	table := newResponseTargets(func() time.Time { return now })
+	table.capacity = 2
+
+	table.set("r1", testChannel, "/a")
+	now = now.Add(time.Minute)
+	table.set("r2", testChannel, "/b")
+	// Overwriting r1 updates its channel/path and refreshes its timestamp.
+	now = now.Add(time.Minute)
+	table.set("r1", "fedcba9876543210", "/a2")
+	// Inserting r3 evicts the oldest live entry (r2), keeping refreshed r1.
+	now = now.Add(time.Minute)
+	table.set("r3", testChannel, "/c")
+	if table.has("r2") {
+		t.Fatal("oldest live entry r2 was not evicted")
+	}
+	if ch, p, ok := table.take("r1"); !ok || ch != "fedcba9876543210" || p != "/a2" {
+		t.Fatalf("take(r1) = %q %q %v", ch, p, ok)
+	}
+	// Past TTL, r3 expires cleanly.
+	now = now.Add(responseTargetTTL + time.Second)
+	if table.has("r3") {
+		t.Fatal("expired r3 reported present")
+	}
+	if _, _, ok := table.take("r3"); ok {
+		t.Fatal("expired r3 returned from take")
+	}
+}
+
+func BenchmarkInterceptResponseGemini45MB(b *testing.B) {
+	app := NewApp()
+	statePath := filepath.ToSlash(filepath.Join(b.TempDir(), "state.json"))
+	regRaw, err := json.Marshal(LifecycleRequest{
+		ConfigYAML:    []byte("enabled: true\nstate_file: \"" + statePath + "\"\nusage_timezone: Asia/Shanghai\n"),
+		SchemaVersion: SchemaVersion,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := app.HandleMethod(MethodPluginRegister, regRaw); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(app.Shutdown)
+	mgmtRaw, err := json.Marshal(ManagementRequest{
+		Method: http.MethodPost,
+		Path:   managementBase + "/adapters",
+		Body:   []byte(`{"channel":"` + testChannel + `","type":"gemini_markdown_images","enabled":true}`),
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := app.HandleMethod(MethodManagementHandle, mgmtRaw); err != nil {
+		b.Fatal(err)
+	}
+	payload := strings.Repeat("ABCD", (45*1024*1024)/4)
+	respBody := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"![image](data:image/jpeg;base64,` + payload + `)"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":1302}}`)
+	type hostResponseFrame struct {
+		Kind            string         `json:"Kind"`
+		RequestID       string         `json:"RequestID"`
+		SourceFormat    string         `json:"SourceFormat"`
+		Model           string         `json:"Model"`
+		RequestedModel  string         `json:"RequestedModel"`
+		Stream          bool           `json:"Stream"`
+		RequestHeaders  http.Header    `json:"RequestHeaders"`
+		ResponseHeaders http.Header    `json:"ResponseHeaders"`
+		OriginalRequest []byte         `json:"OriginalRequest"`
+		RequestBody     []byte         `json:"RequestBody"`
+		Body            []byte         `json:"Body"`
+		StatusCode      int            `json:"StatusCode"`
+		Metadata        map[string]any `json:"Metadata"`
+	}
+	matchedFrame, err := json.Marshal(hostResponseFrame{
+		Kind: "execution", RequestID: "req-45m", SourceFormat: "gemini", Model: "gemini-nano-banana-3", RequestedModel: "gemini-nano-banana-3",
+		Body: respBody, StatusCode: http.StatusOK, Metadata: map[string]any{"request_path": "/v1beta/models/*action"},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	unmatchedFrame, err := json.Marshal(hostResponseFrame{
+		Kind: "execution", RequestID: "req-other", SourceFormat: "gemini", Model: "gemini-nano-banana-3", RequestedModel: "gemini-nano-banana-3",
+		Body: respBody, StatusCode: http.StatusOK, Metadata: map[string]any{"request_path": "/v1beta/models/*action"},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("matched", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(respBody)))
+		for range b.N {
+			app.responseTargets.set("req-45m", testChannel, "/v1beta/models/*action")
+			out, err := app.HandleMethod(MethodResponseInterceptAfter, matchedFrame)
+			if err != nil || len(out) < len(respBody) {
+				b.Fatalf("err=%v len=%d", err, len(out))
+			}
+		}
+	})
+	b.Run("unmatched_fast_exit", func(b *testing.B) {
+		app.responseTargets.set("req-inflight", testChannel, "/v1beta/models/*action")
+		b.ReportAllocs()
+		b.SetBytes(int64(len(respBody)))
+		b.ResetTimer()
+		for range b.N {
+			out, err := app.HandleMethod(MethodResponseInterceptAfter, unmatchedFrame)
+			if err != nil || string(out) != `{"ok":true,"result":{}}` {
+				b.Fatalf("err=%v out=%s", err, out)
+			}
+		}
+	})
 }
 
 func TestUsageFeedsChannelStatistics(t *testing.T) {

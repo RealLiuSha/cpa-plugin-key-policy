@@ -729,7 +729,7 @@
     "modelsEmpty": "近 7 天沒有按模型的記錄（0.25.0 起才開始統計）。"
   },
   "adapters": {
-    "description": "在請求送往這個渠道之前改寫請求內容，只影響送往這個渠道的那一次嘗試。",
+    "description": "在請求送往這個渠道之前改寫請求內容，或改寫這個渠道回傳的成功非串流回應內容，只影響這個渠道。",
     "loadFailed": "載入適配規則失敗",
     "empty": "這個渠道尚無適配規則。",
     "new": "新增規則",
@@ -737,15 +737,22 @@
     "editTitle": "編輯適配規則",
     "typeLabel": "規則類型",
     "typeRequired": "請選擇規則類型。",
+    "phaseLabel": "生效階段",
+    "phase": {
+      "request": "請求",
+      "response": "回應"
+    },
     "type": {
       "edits_image_field": "圖片編輯：改用 image 欄位",
+      "gemini_markdown_images": "Gemini 回應：擷取 Markdown 圖片",
       "set_field": "設定欄位",
       "delete_field": "刪除欄位"
     },
     "typeHint": {
       "edits_image_field": "把 JSON 圖片編輯請求中 images[].image_url 的圖片移到 image 欄位（一張為字串，多張為陣列），並移除 images。部分基於 new-api 的上游需要這種格式；已有 image 欄位的請求不變。",
-      "set_field": "設定請求內容的一個頂層欄位。不勾選「覆寫既有值」時，只在欄位缺少時補上。",
-      "delete_field": "刪除請求內容的一個頂層欄位。"
+      "gemini_markdown_images": "把非思考的 candidates[].content.parts[].text 中的 Markdown base64 圖片（![alt](data:image/...;base64,...)）拆成標準的 inlineData part。僅作用於非串流回應；串流回應（streamGenerateContent）不會改寫。",
+      "set_field": "設定請求內容或非串流回應內容的一個頂層欄位。不勾選「覆寫既有值」時，只在欄位缺少時補上。",
+      "delete_field": "刪除請求內容或非串流回應內容的一個頂層欄位。"
     },
     "pathsLabel": "請求路徑",
     "pathsHint": "每行一個 CPA 路由（CPA 註冊的路由模式，不是 URL），如 /v1/chat/completions。設定了 chatgpt_base_url 的 Codex CLI 走 /backend-api/codex/responses，Gemini 請求的路由是 /v1beta/models/*action。必須填寫。",
@@ -772,6 +779,8 @@
     "toggleOnAction": "啟用",
     "toggleOnConfirm": "啟用這條「{{type}}」規則？送往這個渠道 {{paths}} 的請求會立即開始被改寫。",
     "toggleOffConfirm": "停用這條「{{type}}」規則？送往這個渠道 {{paths}} 的請求會立即停止改寫。",
+    "toggleOnConfirmResponse": "啟用這條「{{type}}」規則？這個渠道在 {{paths}} 回傳的非串流回應會立即開始被改寫。",
+    "toggleOffConfirmResponse": "停用這條「{{type}}」規則？這個渠道在 {{paths}} 回傳的非串流回應會立即停止改寫。",
     "hitsLabel": "命中",
     "hits": "{{count}} 次，最近 {{time}}",
     "noHits": "外掛啟動以來尚未命中",
@@ -779,15 +788,20 @@
     "saveFailed": "儲存規則失敗",
     "deleteTitle": "刪除適配規則",
     "deleteConfirm": "確認刪除這條「{{type}}」規則？刪除後送往這個渠道的請求不再改寫。",
+    "deleteConfirmResponse": "確認刪除這條「{{type}}」規則？刪除後這個渠道回傳的回應不再改寫。",
     "deleteFailed": "刪除規則失敗",
     "previewLabel": "範例請求內容（JSON 物件）",
+    "previewResponseLabel": "範例回應內容（JSON 物件）",
     "previewHint": "預覽只在萝卜裡執行規則，不送出任何請求。",
     "preview": "預覽改寫",
     "previewing": "預覽中…",
     "previewBodyInvalid": "範例請求內容必須是 JSON 物件。",
+    "previewResponseBodyInvalid": "範例回應內容必須是 JSON 物件。",
     "previewFailed": "預覽失敗",
     "previewChanged": "規則改寫了請求內容，結果如下：",
     "previewUnchanged": "規則沒有改動這個請求內容。",
+    "previewResponseChanged": "規則改寫了回應內容，結果如下：",
+    "previewResponseUnchanged": "規則沒有改動這個回應內容。",
     "try": "實際送出一次",
     "trySaveFirst": "儲存規則後才能實際送出。",
     "tryConfirm": "這會向上游送出一次真實請求，可能產生費用；失敗會像真實流量一樣計入這個渠道的冷卻；不會計入任何下游 Key 的帳單。",

@@ -71,12 +71,13 @@ type App struct {
 	// ownsData mirrors owner != nil for module goroutines.
 	ownsData atomic.Bool
 
-	modules        atomic.Pointer[moduleSet]
-	cpaCredentials cpaConfigCache
-	backgroundMu   sync.Mutex
-	loop           *background
-	timings        hookTimings
-	ui             web.Server
+	modules         atomic.Pointer[moduleSet]
+	responseTargets *responseTargets
+	cpaCredentials  cpaConfigCache
+	backgroundMu    sync.Mutex
+	loop            *background
+	timings         hookTimings
+	ui              web.Server
 
 	// usageDecodeLogged is when a usage record that did not decode was last
 	// logged (Unix nanoseconds).
@@ -90,7 +91,11 @@ type HostCaller interface {
 }
 
 func NewApp() *App {
-	app := &App{store: policy.NewStore(), pricing: pricingmetadata.NewClient()}
+	app := &App{
+		store:           policy.NewStore(),
+		pricing:         pricingmetadata.NewClient(),
+		responseTargets: newResponseTargets(time.Now),
+	}
 	app.cpaCredentials.path = func() string { return app.pluginSettings().CPAConfigPath }
 	app.cpaCredentials.logf = app.logf
 	app.store.SetLogf(app.logf)
@@ -461,9 +466,10 @@ func (a *App) Shutdown() {
 func (a *App) registration() Registration {
 	set := a.modules.Load()
 	searchOn := a.pluginSettings().SearchEnabled && set != nil
-	router, interceptor := searchOn && set.search != nil, searchOn && set.native != nil
+	router, nativeDeclared := searchOn && set.search != nil, searchOn && set.native != nil
+	respInterceptor := set != nil && (set.adapters != nil || nativeDeclared)
 	a.declaredRouter.Store(router)
-	a.declaredNative.Store(interceptor)
+	a.declaredNative.Store(nativeDeclared)
 	return Registration{
 		SchemaVersion: min(SchemaVersion, max(a.hostSchema.Load(), MinHostSchemaVersion)),
 		Metadata: Metadata{
@@ -477,18 +483,19 @@ func (a *App) registration() Registration {
 				{Name: "usage_timezone", Type: "string", Description: "IANA timezone used for natural-day usage buckets. Defaults to Asia/Shanghai."},
 				{Name: "keys", Type: "array", Description: "First-boot downstream key seeds. State is authoritative after initialization."},
 				{Name: "models", Type: "array", Description: "First-boot price rows: upstream model id (name), optional provider qualifier, billing mode and prices."},
-				{Name: "search_enabled", Type: "boolean", Description: "Codex web search: native search through each channel's web_search tool, with alpha search as the fallback (registers a model router and a response interceptor; settings are on the plugin's search page)."},
+				{Name: "search_enabled", Type: "boolean", Description: "Codex web search: native search through each channel's web_search tool, with alpha search as the fallback (registers a model router and activates native catalog rewriting on the response interceptor; settings are on the plugin's search page)."},
 				{Name: "cpa_config_path", Type: "string", Description: "CPA config.yaml: read for the upstream keys of detection tests and adapter rule tries and for group names, and edited by native search to take a model off a channel that does not search for it (excluded-models). Defaults to config.yaml."},
 			},
 		},
 		Capabilities: Capabilities{
-			FrontendAuthProvider:          true,
-			FrontendAuthProviderExclusive: false,
-			ModelRouter:                   router,
-			ResponseInterceptor:           interceptor,
-			RequestInterceptor:            true,
-			UsagePlugin:                   true,
-			ManagementAPI:                 true,
+			FrontendAuthProvider:                 true,
+			FrontendAuthProviderExclusive:        false,
+			ModelRouter:                          router,
+			ResponseInterceptor:                  respInterceptor,
+			ResponseInterceptorOmitRequestBodies: respInterceptor,
+			RequestInterceptor:                   true,
+			UsagePlugin:                          true,
+			ManagementAPI:                        true,
 		},
 	}
 }
@@ -524,10 +531,11 @@ func (a *App) interceptRequest(raw []byte) ([]byte, error) {
 }
 
 // adaptAttempt prepares one upstream attempt for the selected credential:
-// native search takes the web_search tool out on a channel the operator
-// disabled or that refuses it, then the channel's adapter rules run. The body
-// is decoded only when either applies; any problem leaves the attempt as it
-// is.
+// records or clears the RequestID correlation for response adapter rules on
+// non-streaming attempts, then lets native search take web_search out on a
+// disabled/refusing channel and runs the channel's request adapter rules. The
+// body is decoded only when a request rewrite applies; any problem leaves the
+// attempt as it is.
 func (a *App) adaptAttempt(raw []byte) ([]byte, error) {
 	set := a.modules.Load()
 	if set == nil {
@@ -539,12 +547,19 @@ func (a *App) adaptAttempt(raw []byte) ([]byte, error) {
 		return OKEnvelope(RequestInterceptResponse{})
 	}
 	authIndex, requestPath := string(req.Metadata.SelectedAuthIndex), string(req.Metadata.RequestPath)
-	strip := set.native != nil && set.native.Strips(authIndex, req.RequestedModel)
 	var book *adapt.Book
 	if set.adapters != nil {
 		book = set.adapters.Book()
 	}
-	rules := book != nil && book.Match(authIndex, requestPath)
+	if !req.Stream && req.RequestID != "" {
+		if book != nil && book.Match(adapt.PhaseResponse, authIndex, requestPath) {
+			a.responseTargets.set(req.RequestID, authIndex, requestPath)
+		} else {
+			a.responseTargets.delete(req.RequestID)
+		}
+	}
+	strip := set.native != nil && set.native.Strips(authIndex, req.RequestedModel)
+	rules := book != nil && book.Match(adapt.PhaseRequest, authIndex, requestPath)
 	if !strip && !rules {
 		return OKEnvelope(RequestInterceptResponse{})
 	}
@@ -559,7 +574,7 @@ func (a *App) adaptAttempt(raw []byte) ([]byte, error) {
 		}
 	}
 	if rules {
-		if rewritten, applied, err := book.Apply(authIndex, requestPath, body); err == nil && rewritten != nil {
+		if rewritten, applied, err := book.Apply(adapt.PhaseRequest, authIndex, requestPath, body); err == nil && rewritten != nil {
 			set.adapters.RecordHits(applied)
 			body, changed = rewritten, true
 		}
@@ -570,39 +585,161 @@ func (a *App) adaptAttempt(raw []byte) ([]byte, error) {
 	return OKEnvelope(RequestInterceptResponse{Body: body})
 }
 
-// interceptResponse rewrites the Codex model catalog for native search. The
-// host sends every successful non-streaming response and model list here; the
-// catalog is a model list, the only kind without a model, so the members are
-// read in the host's order (SourceFormat, Model and RequestedModel come before
-// the bodies) and the call ends at the first one that rules it out.
+// interceptResponse handles Codex model catalog rewriting (when search is
+// enabled) and per-channel response adapter rules for non-streaming executions.
+// Kind and RequestID come first in the host's wire format, so responses that
+// match neither stop before crossing Body.
 func (a *App) interceptResponse(raw []byte) ([]byte, error) {
 	set := a.modules.Load()
-	if set == nil || set.native == nil {
+	if set == nil {
 		return OKEnvelope(ResponseInterceptResponse{})
 	}
-	catalog := true
-	var value []byte
+	nativeOn := a.pluginSettings().SearchEnabled && set.native != nil
+	var book *adapt.Book
+	if set.adapters != nil {
+		book = set.adapters.Book()
+	}
+	hasRespRules := book != nil && book.HasResponse()
+	hasTargets := a.responseTargets.len() > 0
+	catalogPossible := nativeOn
+	execPossible := hasRespRules && hasTargets
+	if !catalogPossible && !execPossible {
+		return OKEnvelope(ResponseInterceptResponse{})
+	}
+
+	var (
+		kindVal       []byte
+		requestID     string
+		seenRequestID bool
+		sourceFormat  []byte
+		modelVal      []byte
+		reqModelVal   []byte
+		statusVal     []byte
+		bodyVal       []byte
+	)
 	err := scanMembers(raw, func(key, member []byte) bool {
 		switch string(key) {
+		case "Kind":
+			kindVal = member
+			switch string(member) {
+			case `"execution"`:
+				catalogPossible = false
+			case `"model_list"`:
+				execPossible = false
+			case `"count_tokens"`:
+				catalogPossible = false
+				execPossible = false
+				if seenRequestID {
+					return false
+				}
+			case `""`, "null":
+				// Older hosts omit Kind; keep catalog rewriting working while
+				// requiring explicit Kind == "execution" for response rules so
+				// count_tokens responses cannot be mistaken for executions.
+				execPossible = false
+			default:
+				catalogPossible = false
+				execPossible = false
+			}
+		case "RequestID":
+			if id, ok := decodeJSONString(member); ok {
+				requestID = id
+			}
+			seenRequestID = true
+			if string(kindVal) == `"count_tokens"` {
+				return false
+			}
+			if execPossible && (requestID == "" || !a.responseTargets.has(requestID)) {
+				execPossible = false
+			}
 		case "SourceFormat":
-			catalog = string(member) == `"openai"`
-		case "Model", "RequestedModel":
-			catalog = string(member) == `""` || string(member) == "null"
+			sourceFormat = member
+			if string(member) != `"openai"` {
+				catalogPossible = false
+			}
+		case "Model":
+			modelVal = member
+			if !isEmptyJSONString(member) {
+				catalogPossible = false
+			}
+		case "RequestedModel":
+			reqModelVal = member
+			if !isEmptyJSONString(member) {
+				catalogPossible = false
+			}
 		case "StatusCode":
-			catalog = string(member) == "200"
+			statusVal = member
+			if string(member) != "200" {
+				catalogPossible = false
+				execPossible = false
+			}
 		case "Body":
-			value = member
+			bodyVal = member
 		}
-		return catalog
+		if string(kindVal) == `"count_tokens"` && !seenRequestID {
+			return true
+		}
+		return catalogPossible || execPossible
 	})
-	if err != nil || !catalog || value == nil {
+	if err != nil {
 		return OKEnvelope(ResponseInterceptResponse{})
 	}
-	body, err := decodeBodyBytes(value)
-	if err != nil || body == nil {
+	if string(kindVal) == `"count_tokens"` {
+		a.responseTargets.delete(requestID)
 		return OKEnvelope(ResponseInterceptResponse{})
 	}
-	return OKEnvelope(ResponseInterceptResponse{Body: set.native.RewriteCatalog(body)})
+	if string(kindVal) == `"execution"` {
+		if requestID == "" {
+			return OKEnvelope(ResponseInterceptResponse{})
+		}
+		authIndex, requestPath, ok := a.responseTargets.take(requestID)
+		if !ok || !execPossible || string(statusVal) != "200" || bodyVal == nil {
+			return OKEnvelope(ResponseInterceptResponse{})
+		}
+		body, err := decodeBodyBytes(bodyVal)
+		if err != nil || body == nil {
+			return OKEnvelope(ResponseInterceptResponse{})
+		}
+		rewritten, applied, err := book.Apply(adapt.PhaseResponse, authIndex, requestPath, body)
+		if err != nil || rewritten == nil {
+			return OKEnvelope(ResponseInterceptResponse{})
+		}
+		set.adapters.RecordHits(applied)
+		return OKEnvelope(ResponseInterceptResponse{Body: rewritten})
+	}
+	if catalogPossible &&
+		(len(kindVal) == 0 || isEmptyJSONString(kindVal) || string(kindVal) == `"model_list"`) &&
+		string(sourceFormat) == `"openai"` &&
+		isEmptyJSONString(modelVal) &&
+		isEmptyJSONString(reqModelVal) &&
+		string(statusVal) == "200" &&
+		bodyVal != nil {
+		body, err := decodeBodyBytes(bodyVal)
+		if err != nil || body == nil {
+			return OKEnvelope(ResponseInterceptResponse{})
+		}
+		return OKEnvelope(ResponseInterceptResponse{Body: set.native.RewriteCatalog(body)})
+	}
+	return OKEnvelope(ResponseInterceptResponse{})
+}
+
+func isEmptyJSONString(raw []byte) bool {
+	return len(raw) == 0 || string(raw) == `""` || string(raw) == "null"
+}
+
+func decodeJSONString(raw []byte) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	inner := raw[1 : len(raw)-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return string(inner), true
+	}
+	var out string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", false
+	}
+	return out, true
 }
 
 // routeModel answers model.route: alpha search requests only.
@@ -733,11 +870,11 @@ func (a *App) managementRegistration() ManagementRegistrationResponse {
 			{Method: http.MethodGet, Path: base + "/channels/detail", Description: "One channel's 7-day history and recent errors."},
 			{Method: http.MethodPatch, Path: base + "/channels", Description: "Update one channel's name, vendor or note."},
 			{Method: http.MethodDelete, Path: base + "/channels", Description: "Forget a channel CPA's config no longer has: its statistics, metadata and adapter rules."},
-			{Method: http.MethodGet, Path: base + "/adapters", Description: "List per-channel request rewrite rules."},
-			{Method: http.MethodPost, Path: base + "/adapters", Description: "Create or update a request rewrite rule."},
-			{Method: http.MethodDelete, Path: base + "/adapters", Description: "Delete a request rewrite rule by id."},
+			{Method: http.MethodGet, Path: base + "/adapters", Description: "List per-channel request and response rewrite rules."},
+			{Method: http.MethodPost, Path: base + "/adapters", Description: "Create or update a request or response rewrite rule."},
+			{Method: http.MethodDelete, Path: base + "/adapters", Description: "Delete an adapter rule by id."},
 			{Method: http.MethodPost, Path: base + "/adapters/preview", Description: "Show what a rule does to a sample body."},
-			{Method: http.MethodPost, Path: base + "/adapters/try", Description: "Send one real request with a rule applied, pinned to the rule's channel."},
+			{Method: http.MethodPost, Path: base + "/adapters/try", Description: "Send one real request with a request rule applied, pinned to the rule's channel."},
 			{Method: http.MethodGet, Path: base + "/search", Description: "Alpha search routing settings and live channel state."},
 			{Method: http.MethodPut, Path: base + "/search", Description: "Replace the alpha search routing settings."},
 			{Method: http.MethodPost, Path: base + "/search/import", Description: "Import settings from an alpha-search-model plugin block."},

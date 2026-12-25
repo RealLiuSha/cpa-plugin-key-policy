@@ -58,14 +58,19 @@ func attemptBody(t *testing.T, app *App, authIndex string, body []byte) []byte {
 
 func TestNativeSearchRewritesTheCatalogAndStripsDisabledChannels(t *testing.T) {
 	app := newNativeApp(t)
-	if registration := reconfigure(t, app, ""); registration.Capabilities.ResponseInterceptor {
-		t.Fatal("response_interceptor declared while search is off")
+	catalog := []byte(`{"models":[{"slug":"gpt-6-sol","use_responses_lite":true,"visibility":"list"},{"slug":"gpt-6-astra","use_responses_lite":true,"visibility":"list"}]}`)
+	if registration := reconfigure(t, app, ""); registration.Capabilities.ModelRouter || !registration.Capabilities.ResponseInterceptor || !registration.Capabilities.ResponseInterceptorOmitRequestBodies {
+		t.Fatalf("capabilities with search off: %+v", registration.Capabilities)
 	}
-	if registration := reconfigure(t, app, "search_enabled: true\n"); !registration.Capabilities.ResponseInterceptor || !registration.Capabilities.ModelRouter {
+	// While search_enabled is off, response_interceptor is registered for
+	// response adapters, but the Codex catalog is not rewritten.
+	if body := interceptResponseBody(t, app, map[string]any{"Kind": "model_list", "RequestID": "r0", "SourceFormat": "openai", "Model": "", "RequestedModel": "", "Body": catalog, "StatusCode": 200}); body != nil {
+		t.Fatalf("catalog rewritten while search is off: %s", body)
+	}
+	if registration := reconfigure(t, app, "search_enabled: true\n"); !registration.Capabilities.ResponseInterceptor || !registration.Capabilities.ResponseInterceptorOmitRequestBodies || !registration.Capabilities.ModelRouter {
 		t.Fatalf("capabilities with search on: %+v", registration.Capabilities)
 	}
 
-	catalog := []byte(`{"models":[{"slug":"gpt-6-sol","use_responses_lite":true,"visibility":"list"},{"slug":"gpt-6-astra","use_responses_lite":true,"visibility":"list"}]}`)
 	// The host's member order: the catalog has no model and comes as a model list.
 	rewritten := interceptResponseBody(t, app, map[string]any{"RequestID": "r1", "SourceFormat": "openai", "Model": "", "RequestedModel": "", "Stream": false,
 		"RequestHeaders": http.Header{}, "ResponseHeaders": http.Header{}, "OriginalRequest": nil, "RequestBody": nil, "Body": catalog, "StatusCode": 200, "Metadata": nil})

@@ -53,16 +53,14 @@ func TestRegistrationDeclaresRequestPathCapabilitiesOnly(t *testing.T) {
 	if registration.SchemaVersion != SchemaVersion || registration.Metadata.Version != Version || registration.Metadata.GitHubRepository != "https://github.com/RealLiuSha/cpa-plugin-key-policy" {
 		t.Fatalf("registration metadata = %+v", registration.Metadata)
 	}
-	for _, capability := range []string{"frontend_auth_provider", "request_interceptor", "usage_plugin", "management_api"} {
+	for _, capability := range []string{"frontend_auth_provider", "request_interceptor", "response_interceptor", "response_interceptor_omit_request_bodies", "usage_plugin", "management_api"} {
 		if string(registration.Capabilities[capability]) != "true" {
 			t.Fatalf("capability %s = %s", capability, registration.Capabilities[capability])
 		}
 	}
 	// model_router is declared only while search_enabled is set.
-	for _, removed := range []string{"model_router", "response_interceptor"} {
-		if _, declared := registration.Capabilities[removed]; declared {
-			t.Fatalf("capability %s must not be declared: %v", removed, registration.Capabilities)
-		}
+	if _, declared := registration.Capabilities["model_router"]; declared {
+		t.Fatalf("capability model_router must not be declared: %v", registration.Capabilities)
 	}
 	var fields []string
 	for _, field := range registration.Metadata.ConfigFields {
@@ -376,7 +374,7 @@ func TestUsageHandleIgnoresFailedUnknownAndMalformedRecords(t *testing.T) {
 }
 
 func TestUsageHandleTransportFieldNames(t *testing.T) {
-	if ABIVersion != 1 || SchemaVersion != 6 {
+	if ABIVersion != 1 || SchemaVersion != 13 {
 		t.Fatalf("ABI/schema versions changed: %d/%d", ABIVersion, SchemaVersion)
 	}
 	raw, err := json.Marshal(UsageHandleRequest{TraceID: "a1b2c3d4", Provider: "codex", ExecutorType: "codexexecutor", Model: "upstream-model", Alias: "public-model", APIKey: "key-id", Detail: UsageDetail{InputTokens: 1}})

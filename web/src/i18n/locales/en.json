@@ -729,7 +729,7 @@
     "modelsEmpty": "No per-model records in the last 7 days (counted from 0.25.0 on)."
   },
   "adapters": {
-    "description": "Rewrites the request body before an attempt goes to this channel; only that attempt is affected.",
+    "description": "Rewrites request bodies before an attempt goes to this channel, or successful non-streaming response bodies returned by this channel; only this channel is affected.",
     "loadFailed": "Failed to load adapter rules",
     "empty": "This channel has no adapter rules.",
     "new": "New rule",
@@ -737,15 +737,22 @@
     "editTitle": "Edit adapter rule",
     "typeLabel": "Rule type",
     "typeRequired": "Choose a rule type.",
+    "phaseLabel": "Phase",
+    "phase": {
+      "request": "Request",
+      "response": "Response"
+    },
     "type": {
       "edits_image_field": "Image edits: use the image field",
+      "gemini_markdown_images": "Gemini response: extract Markdown images",
       "set_field": "Set a field",
       "delete_field": "Delete a field"
     },
     "typeHint": {
       "edits_image_field": "Moves the images of a JSON image edit from images[].image_url to the image field (a string for one image, an array for several) and removes images. Some new-api based upstreams need this; bodies that already have image are left alone.",
-      "set_field": "Sets a top-level field of the body. Without \"Overwrite an existing value\", it only fills a missing field.",
-      "delete_field": "Removes a top-level field from the body."
+      "gemini_markdown_images": "Extracts Markdown base64 images (![alt](data:image/...;base64,...)) from non-thought candidates[].content.parts[].text into standard inlineData parts. Applies to non-streaming responses only; streaming responses (streamGenerateContent) are not rewritten.",
+      "set_field": "Sets a top-level field of the request or non-streaming response body. Without \"Overwrite an existing value\", it only fills a missing field.",
+      "delete_field": "Removes a top-level field from the request or non-streaming response body."
     },
     "pathsLabel": "Request paths",
     "pathsHint": "One CPA route per line, the pattern CPA registers rather than the URL, such as /v1/chat/completions. Codex CLI with chatgpt_base_url sends /backend-api/codex/responses, and Gemini requests arrive as /v1beta/models/*action. Required.",
@@ -772,6 +779,8 @@
     "toggleOnAction": "Turn on",
     "toggleOnConfirm": "Turn on this \"{{type}}\" rule? Requests to this channel on {{paths}} are rewritten from now on.",
     "toggleOffConfirm": "Turn off this \"{{type}}\" rule? Requests to this channel on {{paths}} are no longer rewritten from now on.",
+    "toggleOnConfirmResponse": "Turn on this \"{{type}}\" rule? Non-streaming responses from this channel on {{paths}} are rewritten from now on.",
+    "toggleOffConfirmResponse": "Turn off this \"{{type}}\" rule? Non-streaming responses from this channel on {{paths}} are no longer rewritten from now on.",
     "hitsLabel": "Hits",
     "hits": "{{count}}, last {{time}}",
     "noHits": "None since the plugin started",
@@ -779,15 +788,20 @@
     "saveFailed": "Failed to save the rule",
     "deleteTitle": "Delete adapter rule",
     "deleteConfirm": "Delete this \"{{type}}\" rule? Requests to this channel will no longer be rewritten.",
+    "deleteConfirmResponse": "Delete this \"{{type}}\" rule? Responses from this channel will no longer be rewritten.",
     "deleteFailed": "Failed to delete the rule",
     "previewLabel": "Sample request body (JSON object)",
+    "previewResponseLabel": "Sample response body (JSON object)",
     "previewHint": "Preview runs the rule inside Luobo and sends nothing.",
     "preview": "Preview",
     "previewing": "Previewing…",
     "previewBodyInvalid": "The sample body must be a JSON object.",
+    "previewResponseBodyInvalid": "The sample response body must be a JSON object.",
     "previewFailed": "Preview failed",
     "previewChanged": "The rule changed the body:",
     "previewUnchanged": "The rule leaves this body unchanged.",
+    "previewResponseChanged": "The rule changed the response body:",
+    "previewResponseUnchanged": "The rule leaves this response body unchanged.",
     "try": "Send once for real",
     "trySaveFirst": "Save the rule first to send it for real.",
     "tryConfirm": "This sends one real request to the upstream and may cost money. A failure counts toward this channel's cooldown like real traffic. It is not billed to any downstream key.",

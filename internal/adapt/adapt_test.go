@@ -43,15 +43,17 @@ func mustUpsert(t *testing.T, m *Manager, rule Rule) Rule {
 
 func TestTypes(t *testing.T) {
 	types := Types()
-	if len(types) != 3 || types[0].Type != TypeEditsImageField || !reflect.DeepEqual(types[0].DefaultPaths, []string{editsPath}) || types[0].NeedsField || types[0].NeedsValue {
-		t.Fatalf("types = %+v", types)
-	}
-	if types[1].Type != TypeSetField || !types[1].NeedsField || !types[1].NeedsValue || types[2].Type != TypeDeleteField || !types[2].NeedsField || types[2].NeedsValue || types[2].DefaultPaths == nil {
+	if len(types) != 4 ||
+		types[0].Type != TypeEditsImageField || !reflect.DeepEqual(types[0].Phases, []string{PhaseRequest}) || !reflect.DeepEqual(types[0].DefaultPaths, []string{editsPath}) || types[0].NeedsField || types[0].NeedsValue ||
+		types[1].Type != TypeGeminiMarkdownImages || !reflect.DeepEqual(types[1].Phases, []string{PhaseResponse}) || !reflect.DeepEqual(types[1].DefaultPaths, []string{"/v1beta/models/*action"}) || types[1].NeedsField || types[1].NeedsValue ||
+		types[2].Type != TypeSetField || !reflect.DeepEqual(types[2].Phases, []string{PhaseRequest, PhaseResponse}) || !types[2].NeedsField || !types[2].NeedsValue ||
+		types[3].Type != TypeDeleteField || !reflect.DeepEqual(types[3].Phases, []string{PhaseRequest, PhaseResponse}) || !types[3].NeedsField || types[3].NeedsValue || types[3].DefaultPaths == nil {
 		t.Fatalf("types = %+v", types)
 	}
 	types[0].DefaultPaths[0] = "/changed"
-	if Types()[0].DefaultPaths[0] != editsPath {
-		t.Fatal("Types shares its default paths with callers")
+	types[0].Phases[0] = PhaseResponse
+	if fresh := Types(); fresh[0].DefaultPaths[0] != editsPath || fresh[0].Phases[0] != PhaseRequest {
+		t.Fatal("Types shares slices with callers")
 	}
 }
 
@@ -102,6 +104,132 @@ func TestPreviewRewrites(t *testing.T) {
 	if _, _, err := Preview(Rule{Type: TypeSetField, Field: "quality"}, []byte(`{}`)); !errors.Is(err, ErrInvalidRule) {
 		t.Fatalf("preview of a rule without value = %v", err)
 	}
+	if _, _, err := Preview(Rule{Type: TypeEditsImageField, Phase: PhaseResponse}, []byte(`{}`)); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("preview with invalid phase = %v", err)
+	}
+	if _, _, err := Preview(Rule{Type: TypeGeminiMarkdownImages, Phase: PhaseRequest}, []byte(`{}`)); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("preview of response-only rule with request phase = %v", err)
+	}
+}
+
+func TestGeminiMarkdownImages(t *testing.T) {
+	rule := Rule{Type: TypeGeminiMarkdownImages}
+	for name, tc := range map[string]struct {
+		body string
+		want string // empty: unchanged
+	}{
+		"single jpeg markdown image": {
+			`{"candidates":[{"content":{"role":"model","parts":[{"text":"![image](data:image/jpeg;base64,/9j/4AAQ)"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":42}}`,
+			`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/jpeg","data":"/9j/4AAQ"}}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":42}}`,
+		},
+		"escaped slashes and unicode base64 chars": {
+			`{"candidates":[{"content":{"parts":[{"text":"![img](data:image\/png;base64,AB\u002bC)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AB+C"}}]}}]}`,
+		},
+		"escaped unicode padding": {
+			`{"candidates":[{"content":{"parts":[{"text":"![img](data:image\/png;base64,AB\u002b\u003d)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AB+="}}]}}]}`,
+		},
+		"invalid explicit padding untouched": {
+			`{"candidates":[{"content":{"parts":[{"text":"![img](data:image\/png;base64,AB\u002bC\u003d)"}]}}]}`,
+			"",
+		},
+		"multiple images with surrounding text": {
+			`{"candidates":[{"content":{"parts":[{"text":"Here:\n![first](data:image/png;base64,AAAA)\n\n![second](data:IMAGE/WEBP;base64,BBBB)\nDone."}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"text":"Here:"},{"inlineData":{"mimeType":"image/png","data":"AAAA"}},{"inlineData":{"mimeType":"image/webp","data":"BBBB"}},{"text":"Done."}]}}]}`,
+		},
+		"preceding normal markdown link does not swallow prose": {
+			`{"candidates":[{"content":{"parts":[{"text":"![ref](https://example.com/a.png) caption ![out](data:image/png;base64,AAAA)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"text":"![ref](https://example.com/a.png) caption"},{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}}]}`,
+		},
+		"preceding link before non-image bracket link stays unchanged": {
+			`{"candidates":[{"content":{"parts":[{"text":"![ref](https://example.com/a.png) [link](data:image/png;base64,AAAA)"}]}}]}`,
+			"",
+		},
+		"escaped close bracket in alt": {
+			`{"candidates":[{"content":{"parts":[{"text":"![pic \\[1\\]](data:image/svg+xml;base64,AAAA)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/svg+xml","data":"AAAA"}}]}}]}`,
+		},
+		"whitespace stripped and padding normalized": {
+			`{"candidates":[{"content":{"parts":[{"text":"![](data:image/jpeg;base64,AA\n B\r\n)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"AAB="}}]}}]}`,
+		},
+		"unpadded mod4==2 gets double padding": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/jpeg;base64,AA)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"AA=="}}]}}]}`,
+		},
+		"invalid base64 mod4==1 untouched": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/jpeg;base64,A)"}]}}]}`,
+			"",
+		},
+		"invalid base64 chars untouched": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/jpeg;base64,AA*A)"}]}}]}`,
+			"",
+		},
+		"missing closing paren untouched": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/jpeg;base64,AAAA"}]}}]}`,
+			"",
+		},
+		"non-image mime untouched": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:text/plain;base64,AAAA)"}]}}]}`,
+			"",
+		},
+		"thought part skipped while visible part rewritten": {
+			`{"candidates":[{"content":{"parts":[{"thought":true,"text":"![draft](data:image/png;base64,AAAA)"},{"text":"![final](data:image/jpeg;base64,BBBB)"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"thought":true,"text":"![draft](data:image/png;base64,AAAA)"},{"inlineData":{"mimeType":"image/jpeg","data":"BBBB"}}]}}]}`,
+		},
+		"existing non-null inlineData part skipped": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/png;base64,AAAA)","inlineData":{"mimeType":"image/png","data":"BBBB"}}]}}]}`,
+			"",
+		},
+		"null inlineData treated as absent and not duplicated": {
+			`{"candidates":[{"content":{"parts":[{"text":"![x](data:image/png;base64,AAAA)","inlineData":null,"thoughtSignature":"sig1"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AAAA"},"thoughtSignature":"sig1"}]}}]}`,
+		},
+		"extra fields attached to first image part only": {
+			`{"candidates":[{"content":{"parts":[{"text":"lead ![a](data:image/png;base64,AAAA) ![b](data:image/png;base64,BBBB)","thoughtSignature":"sig2"}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"text":"lead"},{"inlineData":{"mimeType":"image/png","data":"AAAA"},"thoughtSignature":"sig2"},{"inlineData":{"mimeType":"image/png","data":"BBBB"}}]}}]}`,
+		},
+		"already standard inlineData unchanged": {
+			`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"AAAA"}}]}}]}`,
+			"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, changed, err := Preview(rule, []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if changed || string(out) != tc.body {
+					t.Fatalf("changed=%v out=%s, want unchanged", changed, out)
+				}
+				return
+			}
+			if !changed || string(out) != tc.want {
+				t.Fatalf("changed=%v\nout =%s\nwant=%s", changed, out, tc.want)
+			}
+			// Idempotency: a second pass leaves the rewritten response untouched.
+			if again, againChanged, err := Preview(rule, out); err != nil || againChanged || !bytes.Equal(again, out) {
+				t.Fatalf("second pass changed=%v err=%v out=%s", againChanged, err, again)
+			}
+		})
+	}
+}
+
+func BenchmarkGeminiMarkdownImages45MB(b *testing.B) {
+	payload := strings.Repeat("ABCD", (45*1024*1024)/4)
+	body := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"![image](data:image/jpeg;base64,` + payload + `)"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":1290,"totalTokenCount":1302}}`)
+	rule := Rule{Type: TypeGeminiMarkdownImages}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for range b.N {
+		out, changed, err := Preview(rule, body)
+		if err != nil || !changed || len(out) == 0 {
+			b.Fatalf("changed=%v err=%v len=%d", changed, err, len(out))
+		}
+	}
 }
 
 func TestUpsertValidation(t *testing.T) {
@@ -112,23 +240,27 @@ func TestUpsertValidation(t *testing.T) {
 		return rule
 	}
 	for name, rule := range map[string]Rule{
-		"short channel":           set(func(r *Rule) { r.Channel = "0123" }),
-		"non-hex channel":         set(func(r *Rule) { r.Channel = "0123456789abcdeg" }),
-		"unknown type":            set(func(r *Rule) { r.Type = "rename_field" }),
-		"set_field without paths": set(func(r *Rule) { r.Paths = nil }),
-		"relative path":           set(func(r *Rule) { r.Paths = []string{"v1/images/edits"} }),
-		"path with a space":       set(func(r *Rule) { r.Paths = []string{"/v1/images /edits"} }),
-		"path too long":           set(func(r *Rule) { r.Paths = []string{"/" + strings.Repeat("a", 128)} }),
-		"nine paths":              set(func(r *Rule) { r.Paths = strings.Fields("/1 /2 /3 /4 /5 /6 /7 /8 /9") }),
-		"nested field":            set(func(r *Rule) { r.Field = "messages[0]" }),
-		"field too long":          set(func(r *Rule) { r.Field = strings.Repeat("f", 65) }),
-		"set_field without value": set(func(r *Rule) { r.Value = nil }),
-		"set_field null value":    set(func(r *Rule) { r.Value = json.RawMessage(" null ") }),
-		"invalid value":           set(func(r *Rule) { r.Value = json.RawMessage(`{"a":`) }),
-		"value too large":         set(func(r *Rule) { r.Value = json.RawMessage(`"` + strings.Repeat("v", 4095) + `"`) }),
-		"delete_field with value": set(func(r *Rule) { r.Type = TypeDeleteField }),
-		"edits with a field":      set(func(r *Rule) { r.Type, r.Value = TypeEditsImageField, nil }),
-		"note too long":           set(func(r *Rule) { r.Note = strings.Repeat("萝", 201) }),
+		"short channel":              set(func(r *Rule) { r.Channel = "0123" }),
+		"non-hex channel":            set(func(r *Rule) { r.Channel = "0123456789abcdeg" }),
+		"unknown type":               set(func(r *Rule) { r.Type = "rename_field" }),
+		"set_field without paths":    set(func(r *Rule) { r.Paths = nil }),
+		"relative path":              set(func(r *Rule) { r.Paths = []string{"v1/images/edits"} }),
+		"path with a space":          set(func(r *Rule) { r.Paths = []string{"/v1/images /edits"} }),
+		"path too long":              set(func(r *Rule) { r.Paths = []string{"/" + strings.Repeat("a", 128)} }),
+		"nine paths":                 set(func(r *Rule) { r.Paths = strings.Fields("/1 /2 /3 /4 /5 /6 /7 /8 /9") }),
+		"nested field":               set(func(r *Rule) { r.Field = "messages[0]" }),
+		"field too long":             set(func(r *Rule) { r.Field = strings.Repeat("f", 65) }),
+		"set_field without value":    set(func(r *Rule) { r.Value = nil }),
+		"set_field null value":       set(func(r *Rule) { r.Value = json.RawMessage(" null ") }),
+		"invalid value":              set(func(r *Rule) { r.Value = json.RawMessage(`{"a":`) }),
+		"value too large":            set(func(r *Rule) { r.Value = json.RawMessage(`"` + strings.Repeat("v", 4095) + `"`) }),
+		"delete_field with value":    set(func(r *Rule) { r.Type = TypeDeleteField }),
+		"edits with a field":         set(func(r *Rule) { r.Type, r.Value = TypeEditsImageField, nil }),
+		"edits with response phase":  set(func(r *Rule) { r.Type, r.Field, r.Value, r.Phase = TypeEditsImageField, "", nil, PhaseResponse }),
+		"gemini images with request": set(func(r *Rule) { r.Type, r.Field, r.Value, r.Phase = TypeGeminiMarkdownImages, "", nil, PhaseRequest }),
+		"unknown phase":              set(func(r *Rule) { r.Phase = "stream" }),
+		"gemini images with a field": set(func(r *Rule) { r.Type, r.Value = TypeGeminiMarkdownImages, nil }),
+		"note too long":              set(func(r *Rule) { r.Note = strings.Repeat("萝", 201) }),
 	} {
 		if _, err := m.Upsert(rule); !errors.Is(err, ErrInvalidRule) {
 			t.Errorf("%s: err = %v, want ErrInvalidRule", name, err)
@@ -157,43 +289,59 @@ func TestBookMatchAndApply(t *testing.T) {
 	setN := mustUpsert(t, m, Rule{Channel: channelA, Type: TypeSetField, Paths: []string{editsPath}, Field: "n", Value: json.RawMessage(`1`), Enabled: true})
 	mustUpsert(t, m, Rule{Channel: channelA, Type: TypeDeleteField, Paths: []string{"/v1/chat/completions"}, Field: "user"})
 	dropUser := mustUpsert(t, m, Rule{Channel: channelB, Type: TypeDeleteField, Paths: []string{"/v1/chat/completions", "/v1/responses"}, Field: "user", Enabled: true})
+	if m.Book().HasResponse() {
+		t.Fatal("HasResponse true before any response rule is enabled")
+	}
+	geminiImg := mustUpsert(t, m, Rule{Channel: channelA, Type: TypeGeminiMarkdownImages, Enabled: true})
+	respSet := mustUpsert(t, m, Rule{Channel: channelB, Phase: PhaseResponse, Type: TypeSetField, Paths: []string{"/v1/chat/completions"}, Field: "object", Value: json.RawMessage(`"chat.completion"`), Enabled: true})
 	book := m.Book()
+	if !book.HasResponse() {
+		t.Fatal("HasResponse false with enabled response rules")
+	}
 	for _, tc := range []struct {
-		channel, path string
-		want          bool
+		phase, channel, path string
+		want                 bool
 	}{
-		{channelA, editsPath, true},
-		{channelA, "/v1/images/generations", false},
-		{channelA, "/v1/chat/completions", false}, // only a disabled rule
-		{channelB, "/v1/responses", true},
-		{channelB, editsPath, false},
-		{"0000000000000000", editsPath, false},
+		{PhaseRequest, channelA, editsPath, true},
+		{PhaseRequest, channelA, "/v1/images/generations", false},
+		{PhaseRequest, channelA, "/v1/chat/completions", false}, // only a disabled rule
+		{PhaseRequest, channelB, "/v1/responses", true},
+		{PhaseRequest, channelB, editsPath, false},
+		{PhaseRequest, "0000000000000000", editsPath, false},
+		{PhaseResponse, channelA, "/v1beta/models/*action", true},
+		{PhaseResponse, channelA, editsPath, false},
+		{PhaseRequest, channelA, "/v1beta/models/*action", false},
+		{PhaseResponse, channelB, "/v1/chat/completions", true},
+		{PhaseRequest, channelB, "/v1/chat/completions", true},
 	} {
-		if got := book.Match(tc.channel, tc.path); got != tc.want {
-			t.Errorf("Match(%s, %s) = %v, want %v", tc.channel, tc.path, got, tc.want)
+		if got := book.Match(tc.phase, tc.channel, tc.path); got != tc.want {
+			t.Errorf("Match(%s, %s, %s) = %v, want %v", tc.phase, tc.channel, tc.path, got, tc.want)
 		}
 	}
 	if allocs := testing.AllocsPerRun(100, func() {
-		book.Match(channelA, editsPath)
-		book.Match(channelB, editsPath)
+		book.Match(PhaseRequest, channelA, editsPath)
+		book.Match(PhaseResponse, channelA, "/v1beta/models/*action")
+		book.Match(PhaseResponse, channelB, editsPath)
 	}); allocs != 0 {
-		t.Fatalf("Match allocates %.0f times per call pair", allocs)
+		t.Fatalf("Match allocates %.0f times per call triple", allocs)
 	}
 	var none *Book
-	if none.Match(channelA, editsPath) {
+	if none.Match(PhaseRequest, channelA, editsPath) || none.HasResponse() {
 		t.Fatal("a nil Book matched")
 	}
 	for name, tc := range map[string]struct {
-		channel, path, body, want string
-		applied                   []string
+		phase, channel, path, body, want string
+		applied                          []string
 	}{
-		"rules run in order":          {channelA, editsPath, `{"images":["data:a"]}`, `{"image":"data:a","n":1}`, []string{edits.ID, setN.ID}},
-		"only changing rules applied": {channelA, editsPath, `{"image":"data:a","images":["data:b"],"n":2}`, "", nil},
-		"other path":                  {channelA, "/v1/images/generations", `{"images":["data:a"]}`, "", nil},
-		"non-object body":             {channelA, editsPath, `"data:a"`, "", nil},
-		"other channel":               {channelB, "/v1/responses", `{"input":"hi","user":"u"}`, `{"input":"hi"}`, []string{dropUser.ID}},
+		"rules run in order":          {PhaseRequest, channelA, editsPath, `{"images":["data:a"]}`, `{"image":"data:a","n":1}`, []string{edits.ID, setN.ID}},
+		"only changing rules applied": {PhaseRequest, channelA, editsPath, `{"image":"data:a","images":["data:b"],"n":2}`, "", nil},
+		"other path":                  {PhaseRequest, channelA, "/v1/images/generations", `{"images":["data:a"]}`, "", nil},
+		"non-object body":             {PhaseRequest, channelA, editsPath, `"data:a"`, "", nil},
+		"other channel":               {PhaseRequest, channelB, "/v1/responses", `{"input":"hi","user":"u"}`, `{"input":"hi"}`, []string{dropUser.ID}},
+		"response gemini images":      {PhaseResponse, channelA, "/v1beta/models/*action", `{"candidates":[{"content":{"parts":[{"text":"![image](data:image/jpeg;base64,AAAA)"}]}}]}`, `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"AAAA"}}]}}]}`, []string{geminiImg.ID}},
+		"response set_field":          {PhaseResponse, channelB, "/v1/chat/completions", `{"id":"c1"}`, `{"id":"c1","object":"chat.completion"}`, []string{respSet.ID}},
 	} {
-		out, applied, err := book.Apply(tc.channel, tc.path, []byte(tc.body))
+		out, applied, err := book.Apply(tc.phase, tc.channel, tc.path, []byte(tc.body))
 		if err != nil || string(out) != tc.want || !reflect.DeepEqual(applied, tc.applied) || (tc.want == "" && out != nil) {
 			t.Errorf("%s: out=%s applied=%v err=%v, want %s %v", name, out, applied, err, tc.want, tc.applied)
 		}
@@ -203,20 +351,31 @@ func TestBookMatchAndApply(t *testing.T) {
 func TestManagerPersistsAndGuardsWrites(t *testing.T) {
 	writable := true
 	m, path := newTestManager(t, func() bool { return writable })
-	if len(m.Rules()) != 0 || m.Book().Match(channelA, editsPath) {
+	if len(m.Rules()) != 0 || m.Book().Match(PhaseRequest, channelA, editsPath) {
 		t.Fatal("a missing file must mean no rules")
 	}
 	edits := mustUpsert(t, m, Rule{Channel: " " + strings.ToUpper(channelA) + " ", Type: TypeEditsImageField, Enabled: true, Note: " Nbility 只认 image "})
-	if !isRuleID(edits.ID) || edits.Channel != channelA || !reflect.DeepEqual(edits.Paths, []string{editsPath}) || !edits.UpdatedAt.Equal(testNow) || edits.Note != "Nbility 只认 image" {
+	if !isRuleID(edits.ID) || edits.Channel != channelA || edits.Phase != PhaseRequest || !reflect.DeepEqual(edits.Paths, []string{editsPath}) || !edits.UpdatedAt.Equal(testNow) || edits.Note != "Nbility 只认 image" {
 		t.Fatalf("created rule = %+v", edits)
 	}
+	// Request rules omit "phase" on disk for rollback compatibility with older releases.
+	if rawDisk, err := os.ReadFile(path); err != nil || strings.Contains(string(rawDisk), `"phase"`) {
+		t.Fatalf("request-only rule file must omit phase: err=%v body=%s", err, rawDisk)
+	}
 	quality := mustUpsert(t, m, Rule{Channel: channelB, Type: TypeSetField, Paths: []string{editsPath, " " + editsPath}, Field: "quality", Value: json.RawMessage(`{ "level" : "<high>" }`), Overwrite: true})
-	if !reflect.DeepEqual(quality.Paths, []string{editsPath}) || string(quality.Value) != `{"level":"<high>"}` || !quality.Overwrite || quality.Enabled {
+	if quality.Phase != PhaseRequest || !reflect.DeepEqual(quality.Paths, []string{editsPath}) || string(quality.Value) != `{"level":"<high>"}` || !quality.Overwrite || quality.Enabled {
 		t.Fatalf("set_field rule = %+v", quality)
 	}
 	drop := mustUpsert(t, m, Rule{Channel: channelB, Type: TypeDeleteField, Paths: []string{"/v1/responses"}, Field: "user", Value: json.RawMessage("null"), Overwrite: true, Enabled: true})
 	if drop.Value != nil || drop.Overwrite {
 		t.Fatalf("delete_field rule = %+v", drop)
+	}
+	geminiResp := mustUpsert(t, m, Rule{Channel: channelA, Type: TypeGeminiMarkdownImages, Enabled: true})
+	if geminiResp.Phase != PhaseResponse || !reflect.DeepEqual(geminiResp.Paths, []string{"/v1beta/models/*action"}) {
+		t.Fatalf("gemini response rule = %+v", geminiResp)
+	}
+	if rawDisk, err := os.ReadFile(path); err != nil || !strings.Contains(string(rawDisk), `"phase": "response"`) {
+		t.Fatalf("response rule must persist phase=response: err=%v body=%s", err, rawDisk)
 	}
 	edits.Enabled, edits.Note = false, ""
 	if updated := mustUpsert(t, m, edits); updated.ID != edits.ID || updated.Enabled {
@@ -226,7 +385,7 @@ func TestManagerPersistsAndGuardsWrites(t *testing.T) {
 		t.Fatalf("upsert of an unknown id = %v", err)
 	}
 	want := m.Rules()
-	if len(want) != 3 || want[0].ID != edits.ID || want[0].Enabled || want[1].ID != quality.ID || want[2].ID != drop.ID {
+	if len(want) != 4 || want[0].ID != edits.ID || want[0].Enabled || want[1].ID != quality.ID || want[2].ID != drop.ID || want[3].ID != geminiResp.ID {
 		t.Fatalf("rules = %+v", want)
 	}
 
@@ -240,7 +399,7 @@ func TestManagerPersistsAndGuardsWrites(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("rule file mode = %v err=%v", info.Mode(), err)
 	}
-	if !reopened.Book().Match(channelB, "/v1/responses") || reopened.Book().Match(channelA, editsPath) || reopened.Book().Match(channelB, editsPath) {
+	if !reopened.Book().Match(PhaseRequest, channelB, "/v1/responses") || reopened.Book().Match(PhaseRequest, channelA, editsPath) || reopened.Book().Match(PhaseRequest, channelB, editsPath) || !reopened.Book().Match(PhaseResponse, channelA, "/v1beta/models/*action") {
 		t.Fatal("reopened book does not index exactly the enabled rules")
 	}
 
@@ -266,7 +425,7 @@ func TestManagerPersistsAndGuardsWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.RecordHits([]string{drop.ID}) // an attempt that still held the previous Book
-	if len(m.Hits()) != 0 || len(m.Rules()) != 2 || m.Book().Match(channelB, "/v1/responses") {
+	if len(m.Hits()) != 0 || len(m.Rules()) != 3 || m.Book().Match(PhaseRequest, channelB, "/v1/responses") {
 		t.Fatalf("after delete: hits=%+v rules=%+v", m.Hits(), m.Rules())
 	}
 	if err := m.Delete(drop.ID); !errors.Is(err, ErrNotFound) {
@@ -322,7 +481,7 @@ func TestConcurrentApplyAndChanges(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			for range 200 {
-				out, applied, err := m.Book().Apply(channelA, editsPath, []byte(`{"images":["data:a"]}`))
+				out, applied, err := m.Book().Apply(PhaseRequest, channelA, editsPath, []byte(`{"images":["data:a"]}`))
 				if err != nil || string(out) != `{"image":"data:a"}` {
 					t.Errorf("apply: out=%s err=%v", out, err)
 					return

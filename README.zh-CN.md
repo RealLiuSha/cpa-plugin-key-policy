@@ -43,14 +43,14 @@ keys:
 
 插件自己的两个键：
 
-- `search_enabled`（默认 false）：为 true 时插件接管 Codex 联网搜索：注册响应拦截器，为通过检测的模型改写 Codex 模型目录（原生搜索）；注册模型路由器，为降级的模型接管 `POST /v1/alpha/search` 的选路。两者的设置都在「搜索」页编辑。关闭时两者都不注册，普通请求不多一次穿越。响应拦截器跟随 `search_enabled`，而不是页面上的原生搜索开关：注册期间 CPA 会把每个成功的非流式响应连同请求交给插件，插件只读开头几个字段（约 0.2 µs），但 CPA 为这次穿越编码的开销约为：20 KB 的对话 30 µs，2 MB 的压缩请求 3.5 ms，20 MB 的图片编辑 32 ms 并分配 255 MB，其中绝大部分来自穿越本身。承接大体积非流式请求的实例请保持 `search_enabled` 关闭。
+- `search_enabled`（默认 false）：为 true 时插件接管 Codex 联网搜索：在响应拦截器里为通过检测的模型改写 Codex 模型目录（原生搜索），并注册模型路由器为降级的模型接管 `POST /v1/alpha/search` 的选路。两者的设置都在「搜索」页编辑。关闭时不注册模型路由器，也不会改写模型目录。响应拦截器本身在适配或原生搜索模块加载后始终注册，这样新增响应适配规则后无需重载即可生效；在支持 schema 13+ 的 CPA 上插件同时声明 `response_interceptor_omit_request_bodies`，宿主不再把请求体复制编码进响应拦截帧，只传响应体。未命中的非流式响应在开头 `Kind`/`RequestID` 两个字段就提前返回，不跨越 `Body`（本机 M4 Max 实测 45 MB 响应未命中约 10 µs、分配 < 1 KB；命中 45 MB `gemini_markdown_images` 端到端改写约 133 ms、分配 294 MB）。低于 schema 13 的旧版 CPA 宿主仍会在 `response.intercept_after` 里附带请求体。
 - `cpa_config_path`（默认 `config.yaml`，相对 CPA 的工作目录）：用于检测时按 CPA 给的 ID 列出配置里的 API key、适配规则「试一次」、渠道页显示分组名，以及判断渠道能否删除；原生搜索的自动排除还会改写其中 API key 的 `excluded-models`（见下文「原生搜索」），只在 CPA 自己写出的排版上原地改动这一项。key 只在进程内使用，除了原样留在 config.yaml 里，不会写进任何文件、日志或接口响应。
 
 首次启动会用 YAML 初始化 Key 和价格行，并创建带相同 `dataset_id` 的 state 与 usage 文件。之后 Key 和价格以 state 为唯一真相源；YAML 只控制 `enabled`、`state_file`、`usage_timezone` 和上面两个键。CPA 每次配置生效都会重发配置；配置块没有变化时插件什么都不做，不重读数据文件，所以插件运行期间直接改数据文件不会生效，需要重启。例外是在这个 CPA 进程里跑过、交出数据目录之后又收到注册的同一份插件（`store.version` 切回它，或停用期间跑过别的版本后再启用，CPA 都复用进程里还在的那份插件）：它从文件重新加载并回放交接日志，不用内存里的旧数据接着服务；文件加载不了就注册失败。CPA 丢弃这次加载、回滚到被替换的实例时，那个实例照常服务，每条记录只计一次，也能再发起检测。
 
 注册时未知的顶层键只记一条警告（「设置」页可见），不会让插件注册失败；已经加载数据之后，无法应用的配置会被拒绝并保留上一次有效的配置，同样显示在「设置」页；改了 `usage_timezone` 时立即拒绝，不重读数据文件。首次启动就无法加载数据时仍然注册失败。`cpa-key-policy-check --config` 保持严格：旧版本的设置（`target_model`、`targets`、`dispatch`、`free`、`group`、`classify_rules`、`keys[].models`、`keys[].allow_models_endpoint`、`keys[].limits_changed_at`）和其他未知键都会被它拒绝，切换前用它检查配置。
 
-渠道、适配规则和搜索设置各自存一个文件，和 state 同目录：`cpa-key-policy-adapters.json`、`cpa-key-policy-search.json`、`cpa-key-policy-search-native.json`（原生搜索的设置和检测结果）、`cpa-key-policy-channels.json`、`cpa-key-policy-channel-stats.json`，检测历史存在 `cpa-key-policy-quality.json`，每日巡检的设置和结果存在 `cpa-key-policy-inspection.json`。它们不属于 v7 数据集，回退到旧版本时保留即可，旧版本不会读取。渠道统计每 5 分钟落盘一次，关闭和热替换时精确落盘，崩溃最多丢 5 分钟统计，不丢计费。`scripts/publish.py` 备份这些文件，连同还没被回放的交接日志。但 0.16.0 及更早版本严格解析配置块，回退前要从 `plugins.configs.cpa-key-policy` 删掉 `search_enabled` 和 `cpa_config_path`，否则注册失败，Key 全部 401。这些版本也不回放交接日志，回退到它们要重启 CPA，不能在运行中的 CPA 里只改 `store.version` 热切换（规则见 [RELEASE.md](RELEASE.md)）。首次启动时两个种子 Key 共用同一密钥会被拒绝。启动时严格拒绝不受支持的文件版本、缺失配对、dataset 不一致、时区不一致的用量文件，以及水位（`through`）晚于 `usage_timezone` 当天的 history 文件。
+渠道、适配规则和搜索设置各自存一个文件，和 state 同目录：`cpa-key-policy-adapters.json`、`cpa-key-policy-search.json`、`cpa-key-policy-search-native.json`（原生搜索的设置和检测结果）、`cpa-key-policy-channels.json`、`cpa-key-policy-channel-stats.json`，检测历史存在 `cpa-key-policy-quality.json`，每日巡检的设置和结果存在 `cpa-key-policy-inspection.json`。它们不属于 v7 数据集，回退到旧版本时旧版本不会读取自己不认识的文件，但有一项例外：`cpa-key-policy-adapters.json` 加载时严格校验字段和规则类型，回退到不支持响应适配的旧版本前，务必先删掉全部响应阶段规则（包括已停用的），否则整个 adapters 模块会加载失败；纯请求规则在磁盘上省略 `phase` 字段，保持回退兼容。渠道统计每 5 分钟落盘一次，关闭和热替换时精确落盘，崩溃最多丢 5 分钟统计，不丢计费。`scripts/publish.py` 备份这些文件，连同还没被回放的交接日志。但 0.16.0 及更早版本严格解析配置块，回退前要从 `plugins.configs.cpa-key-policy` 删掉 `search_enabled` 和 `cpa_config_path`，否则注册失败，Key 全部 401。这些版本也不回放交接日志，回退到它们要重启 CPA，不能在运行中的 CPA 里只改 `store.version` 热切换（规则见 [RELEASE.md](RELEASE.md)）。首次启动时两个种子 Key 共用同一密钥会被拒绝。启动时严格拒绝不受支持的文件版本、缺失配对、dataset 不一致、时区不一致的用量文件，以及水位（`through`）晚于 `usage_timezone` 当天的 history 文件。
 
 ## 用量与限额
 
@@ -128,9 +128,9 @@ CPA 会跳过返回错误的请求拦截器，所以插件出故障时那一个�
 | `GET /channels/detail` | 一个渠道 7 天的小时序列、按模型的 7 天汇总（`models_7d`）和最近 20 条错误（`auth_index`） |
 | `PATCH /channels` | 修改渠道显示名、供应商和备注。审计事件 `update_channel` 只列改动了的字段，什么都没改不记 |
 | `DELETE /channels` | 删除 CPA 的 config.yaml 里已经没有的渠道（`auth_index`）：它的统计、元数据和绑定在它上面的适配规则，审计记 `delete_channel`（每条规则另记 `delete_adapter`）。渠道还在配置里时返回 409 `channel_in_cpa`，因为它下一次请求又会出现；找不到返回 404。只对照 config.yaml 里的 API key：CPA 仍在用的 OAuth 凭据不会被拦，它的统计会随下一次请求重新开始 |
-| `GET/POST/DELETE /adapters` | 按渠道的请求改写规则：`edits_image_field`（图片编辑的 `images[].image_url` 改成 `image`）、`set_field`、`delete_field` |
-| `POST /adapters/preview` | 用示例请求体预览规则的效果，不发送任何请求 |
-| `POST /adapters/try` | 套用规则后经 CPA 真实发送一次，固定到这个渠道；会产生上游费用并计入渠道冷却，不计下游账单。规则路径要含 `/v1/images/edits`、`/v1/images/generations`、`/v1/responses`、`/backend-api/codex/responses`、`/v1/chat/completions`、`/v1/messages` 之一，否则 400 `unsupported_path`。config.yaml 里的 API key 按推算出的凭据 ID 固定，没走过流量也能试；其他渠道要先有一次真实请求（否则 409 `channel_not_seen`）。页面最多等 5 分钟；管理请求结束（超时、编辑了示例请求体或离开表单）时 CPA 取消上游调用 |
+| `GET/POST/DELETE /adapters` | 按渠道的请求与响应改写规则（`phase`：`request` 或 `response`）：`edits_image_field`（请求：图片编辑的 `images[].image_url` 改成 `image`）、`gemini_markdown_images`（响应，仅非流式，默认 `/v1beta/models/*action`：把非思考的 `candidates[].content.parts[].text` 里的 Markdown base64 图片拆成标准 `inlineData`）、`set_field` 与 `delete_field`（请求与响应通用）。响应规则在 `request.intercept_after` 与 `response.intercept_after` 之间通过 `RequestID` 关联最终命中的渠道，且要求 CPA 宿主发送 `Kind: "execution"`；热替换期间的在途请求原样返回 |
+| `POST /adapters/preview` | 用示例请求体或响应体预览规则的效果，不发送任何请求 |
+| `POST /adapters/try` | 套用请求阶段规则后经 CPA 真实发送一次，固定到这个渠道；响应阶段规则返回 400 `unsupported_phase`（请改用预览）。会产生上游费用并计入渠道冷却，不计下游账单。规则路径要含 `/v1/images/edits`、`/v1/images/generations`、`/v1/responses`、`/backend-api/codex/responses`、`/v1/chat/completions`、`/v1/messages` 之一，否则 400 `unsupported_path`。config.yaml 里的 API key 按推算出的凭据 ID 固定，没走过流量也能试；其他渠道要先有一次真实请求（否则 409 `channel_not_seen`）。页面最多等 5 分钟；管理请求结束（超时、编辑了示例请求体或离开表单）时 CPA 取消上游调用 |
 | `GET/PUT /search` | alpha search 的目标模型、保留模型、渠道顺序与模板、强制不健康、可选探测，以及各渠道实时状态；GET 另带 `native`：原生搜索的设置、每个模型的搜索方式与缺口、各渠道的检测记录和进行中的检测 |
 | `POST /search/import` | 从 alpha-search-model 插件的配置块导入搜索设置 |
 | `PUT /search/native` | 原生搜索的开关、覆盖策略（`require_all`）、自动排除（`auto_exclude`）、排除的模型、禁用的渠道和全量检测间隔（1～168 小时），审计记 `update_native_search`；关掉原生搜索或自动排除时立即撤销所有自动排除 |

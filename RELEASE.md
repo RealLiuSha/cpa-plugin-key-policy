@@ -44,6 +44,21 @@ python3 scripts/publish.py \
 
 ## 本次变化
 
+### 0.35.0：按渠道响应适配与 Gemini Markdown 图片提取
+
+相对 0.34.0 的变化。
+
+- 起因：部分第三方 Gemini 中转渠道（如 A6API `#2640` 的 `nano-banana-3`）在非流式 `/v1beta/models/*:generateContent` 里把生成的图片以 Markdown data-URI（`![image](data:image/jpeg;base64,...)`）包在 `candidates[].content.parts[].text` 中，而不是标准 `parts[].inlineData`，导致画布和标准 Gemini 客户端无法识别。
+- 适配规则扩展为双阶段（`phase`: `request` / `response`）：
+  - 新增响应规则 `gemini_markdown_images`（默认路由 `/v1beta/models/*action`，仅非流式）：跳过 `thought: true` 和已有非 `null` 数据字段的 part，把文本里的 Markdown base64 图片拆成有序的文本与 `inlineData: {mimeType, data}` part，附加字段（如 `thoughtSignature`）保留到首个图片 part；在 `candidates` 原始字节上收集区间一次拼接，本机 M4 Max 实测 45 MB 响应改写约 85 ms（插件端到端约 133 ms），未命中快路径约 10 µs。
+  - 既有 `set_field` 与 `delete_field` 同时支持 `request` 和 `response` 两个阶段。
+  - `/adapters/try` 拒绝响应规则（400 `unsupported_phase`），前端表单对响应规则隐藏「真实发送」并改为响应体预览；双阶段类型增加阶段选择器，规则卡片显示阶段徽标。
+- 宿主协议与关联：
+  - 协议协商上限由 schema 6 升至 schema 13，始终在适配或原生搜索加载时注册 `response_interceptor` 并声明 `response_interceptor_omit_request_bodies`（CPA schema 13+ 不再把请求体复制编码进响应拦截帧）。原生搜索目录改写仍仅在 `search_enabled: true` 时生效。
+  - 因 CPA `conductor_execution.go` 克隆了 `opts.Metadata`，`response.intercept_after` 的 `Metadata` 不带 `selected_auth_index`；改为在 `request.intercept_after` 与 `response.intercept_after` 间按 `RequestID` 维护内存关联表（上限 16384、TTL 1 小时，重试按最后一次尝试覆盖/清理），且仅对显式 `Kind == "execution"` 的 200 响应生效（`count_tokens` 清理关联不改写）。热替换期间旧实例已记录的在途请求原样返回。
+- 依赖：`web/package-lock.json` 中 `axios` 从 1.20.0 升至 1.23.0（修复 GHSA-6746-99mh-37fc / GHSA-26pv-57r2-4g6r）。
+- 回滚提醒：`cpa-key-policy-adapters.json` 保持 `version: 1`，纯请求规则在磁盘省略 `phase` 保持回退兼容；若文件里存在任何响应阶段规则（包括已停用的），回退到 0.34.0 及更早版本前必须先删除全部响应规则，否则旧版严格解码会让整个 adapters 模块加载失败。
+
 ### 0.34.0：渠道编号算上 CPA 的连接池设置
 
 相对 0.33.0 的变化。

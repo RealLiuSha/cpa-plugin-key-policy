@@ -729,7 +729,7 @@
     "modelsEmpty": "近 7 天没有按模型的记录（0.25.0 起才开始统计）。"
   },
   "adapters": {
-    "description": "在请求发往这个渠道之前改写请求体，只影响发往这个渠道的那一次尝试。",
+    "description": "在请求发往这个渠道之前改写请求体，或改写这个渠道返回的成功非流式响应体，只影响这个渠道。",
     "loadFailed": "加载适配规则失败",
     "empty": "这个渠道还没有适配规则。",
     "new": "新增规则",
@@ -737,15 +737,22 @@
     "editTitle": "编辑适配规则",
     "typeLabel": "规则类型",
     "typeRequired": "请选择规则类型。",
+    "phaseLabel": "生效阶段",
+    "phase": {
+      "request": "请求",
+      "response": "响应"
+    },
     "type": {
       "edits_image_field": "图片编辑：改用 image 字段",
+      "gemini_markdown_images": "Gemini 响应：提取 Markdown 图片",
       "set_field": "设置字段",
       "delete_field": "删除字段"
     },
     "typeHint": {
       "edits_image_field": "把 JSON 图片编辑请求中 images[].image_url 的图片移到 image 字段（一张为字符串，多张为数组），并去掉 images。部分基于 new-api 的上游需要这种格式；已有 image 字段的请求不变。",
-      "set_field": "设置请求体的一个顶层字段。不勾选“覆盖已有值”时，只在字段缺失时补上。",
-      "delete_field": "删除请求体的一个顶层字段。"
+      "gemini_markdown_images": "把非思考的 candidates[].content.parts[].text 中的 Markdown base64 图片（![alt](data:image/...;base64,...)）拆成标准的 inlineData part。仅作用于非流式响应；流式响应（streamGenerateContent）不会改写。",
+      "set_field": "设置请求体或非流式响应体的一个顶层字段。不勾选“覆盖已有值”时，只在字段缺失时补上。",
+      "delete_field": "删除请求体或非流式响应体的一个顶层字段。"
     },
     "pathsLabel": "请求路径",
     "pathsHint": "每行一个 CPA 路由（CPA 注册的路由模式，不是 URL），如 /v1/chat/completions。设置了 chatgpt_base_url 的 Codex CLI 走 /backend-api/codex/responses，Gemini 请求的路由是 /v1beta/models/*action。必须填写。",
@@ -772,6 +779,8 @@
     "toggleOnAction": "启用",
     "toggleOnConfirm": "启用这条“{{type}}”规则？发往这个渠道 {{paths}} 的请求会立即开始被改写。",
     "toggleOffConfirm": "停用这条“{{type}}”规则？发往这个渠道 {{paths}} 的请求会立即停止改写。",
+    "toggleOnConfirmResponse": "启用这条“{{type}}”规则？这个渠道在 {{paths}} 返回的非流式响应会立即开始被改写。",
+    "toggleOffConfirmResponse": "停用这条“{{type}}”规则？这个渠道在 {{paths}} 返回的非流式响应会立即停止改写。",
     "hitsLabel": "命中",
     "hits": "{{count}} 次，最近 {{time}}",
     "noHits": "插件启动以来还没有命中",
@@ -779,15 +788,20 @@
     "saveFailed": "保存规则失败",
     "deleteTitle": "删除适配规则",
     "deleteConfirm": "确认删除这条“{{type}}”规则？删除后发往这个渠道的请求不再改写。",
+    "deleteConfirmResponse": "确认删除这条“{{type}}”规则？删除后这个渠道返回的响应不再改写。",
     "deleteFailed": "删除规则失败",
     "previewLabel": "示例请求体（JSON 对象）",
+    "previewResponseLabel": "示例响应体（JSON 对象）",
     "previewHint": "预览只在萝卜里运行规则，不发送任何请求。",
     "preview": "预览改写",
     "previewing": "预览中…",
     "previewBodyInvalid": "示例请求体必须是 JSON 对象。",
+    "previewResponseBodyInvalid": "示例响应体必须是 JSON 对象。",
     "previewFailed": "预览失败",
     "previewChanged": "规则改写了请求体，结果如下：",
     "previewUnchanged": "规则没有改动这个请求体。",
+    "previewResponseChanged": "规则改写了响应体，结果如下：",
+    "previewResponseUnchanged": "规则没有改动这个响应体。",
     "try": "真实发送一次",
     "trySaveFirst": "保存规则后才能真实发送。",
     "tryConfirm": "这会向上游发送一次真实请求，可能产生费用；失败会像真实流量一样计入这个渠道的冷却；不会计入任何下游 Key 的账单。",

@@ -6,13 +6,23 @@ import { ConfirmDialog } from "./Modal";
 import { formatCount, formatDateTime, formatMillis } from "../format";
 import { useT } from "../i18n";
 import { labelOr } from "../labels";
-import type { AdapterRule, AdapterRuleType } from "../types";
+import type { AdapterPhase, AdapterRule, AdapterRuleType } from "../types";
 
 type Translate = ReturnType<typeof useT>;
+
+function defaultPhaseOf(type: AdapterRuleType | undefined): AdapterPhase {
+  if (!type || type.phases.includes("request")) return "request";
+  return type.phases[0] ?? "request";
+}
+
+function phaseOf(rule: AdapterRule, types: AdapterRuleType[]): AdapterPhase {
+  return rule.phase ?? defaultPhaseOf(types.find((item) => item.type === rule.type));
+}
 
 // The form keeps paths one per line and the value as JSON text.
 export interface AdapterDraft {
   id: string;
+  phase: AdapterPhase;
   type: string;
   paths: string;
   field: string;
@@ -23,9 +33,9 @@ export interface AdapterDraft {
 }
 
 export function draftOf(rule: AdapterRule | null, types: AdapterRuleType[]): AdapterDraft {
-  if (!rule) return { id: "", type: types[0]?.type ?? "", paths: "", field: "", value: "", overwrite: false, enabled: true, note: "" };
+  if (!rule) return { id: "", phase: defaultPhaseOf(types[0]), type: types[0]?.type ?? "", paths: "", field: "", value: "", overwrite: false, enabled: true, note: "" };
   return {
-    id: rule.id, type: rule.type, paths: (rule.paths ?? []).join("\n"), field: rule.field ?? "",
+    id: rule.id, phase: phaseOf(rule, types), type: rule.type, paths: (rule.paths ?? []).join("\n"), field: rule.field ?? "",
     value: rule.value === undefined ? "" : JSON.stringify(rule.value, null, 2),
     overwrite: Boolean(rule.overwrite), enabled: rule.enabled, note: rule.note ?? "",
   };
@@ -36,6 +46,7 @@ export function draftOf(rule: AdapterRule | null, types: AdapterRuleType[]): Ada
 export function ruleFromDraft(draft: AdapterDraft, channel: string, types: AdapterRuleType[], t: Translate): { rule: AdapterRule } | { error: string } {
   const type = types.find((item) => item.type === draft.type);
   if (!type) return { error: t("adapters.typeRequired") };
+  const phase: AdapterPhase = type.phases.includes(draft.phase) ? draft.phase : defaultPhaseOf(type);
   const paths = draft.paths.split("\n").map((path) => path.trim()).filter(Boolean);
   if (paths.some((path) => !path.startsWith("/"))) return { error: t("adapters.pathsInvalid") };
   if (paths.length === 0 && type.default_paths.length === 0) return { error: t("adapters.pathsRequired") };
@@ -52,7 +63,7 @@ export function ruleFromDraft(draft: AdapterDraft, channel: string, types: Adapt
   }
   return {
     rule: {
-      id: draft.id, channel, type: type.type, paths, enabled: draft.enabled,
+      id: draft.id, channel, phase, type: type.type, paths, enabled: draft.enabled,
       ...(type.needs_field ? { field } : {}),
       ...(type.needs_value ? { value, overwrite: draft.overwrite } : {}),
       ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
@@ -124,9 +135,21 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
     setPreview(null);
   };
   const type = types.find((item) => item.type === draft.type);
+  const isResponse = draft.phase === "response";
   const update = (patch: Partial<AdapterDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
     dropPreview();
+  };
+  const selectType = (nextType: string) => {
+    const spec = types.find((item) => item.type === nextType);
+    tryAbort.current?.abort();
+    setTrying({ kind: "idle" });
+    update({ type: nextType, phase: defaultPhaseOf(spec) });
+  };
+  const selectPhase = (nextPhase: AdapterPhase) => {
+    tryAbort.current?.abort();
+    setTrying({ kind: "idle" });
+    update({ phase: nextPhase });
   };
   // The sample body is not part of the rule and never counts as a change.
   const pristine = useMemo(() => JSON.stringify(draftOf(initial, types)), [initial, types]);
@@ -135,6 +158,12 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
   useEffect(() => () => onDirty(false), [onDirty]);
   // A real request always uses the saved rule.
   const unsaved = initial !== null && dirty;
+  const savedIsResponse = initial !== null && phaseOf(initial, types) === "response";
+  const samplePlaceholder = draft.type === "gemini_markdown_images"
+    ? '{"candidates": [{"content": {"parts": [{"text": "![image](data:image/jpeg;base64,...)"}]}}]}'
+    : isResponse
+      ? '{"id": "resp_1", "object": "response"}'
+      : '{"model": "gpt-image-2", "images": [{"image_url": "data:image/png;base64,..."}]}';
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -164,7 +193,7 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
     }
     const body = sampleObject(sample);
     if (!body) {
-      setPreviewError(t("adapters.previewBodyInvalid"));
+      setPreviewError(t(isResponse ? "adapters.previewResponseBodyInvalid" : "adapters.previewBodyInvalid"));
       return;
     }
     const run = previewRun.current;
@@ -181,6 +210,7 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
   };
 
   const askTry = () => {
+    if (isResponse || savedIsResponse) return;
     if (!sampleObject(sample)) {
       setTrying({ kind: "error", message: t("adapters.previewBodyInvalid") });
       return;
@@ -189,7 +219,7 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
   };
   const runTry = async () => {
     const body = sampleObject(sample);
-    if (!initial || !body) return;
+    if (!initial || !body || isResponse || savedIsResponse) return;
     const controller = new AbortController();
     tryAbort.current = controller;
     setTrying({ kind: "sending" });
@@ -210,10 +240,18 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
     <form className="card adapter-form" onSubmit={(event) => void submit(event)} aria-label={t(initial ? "adapters.editTitle" : "adapters.newTitle")}>
       <h3>{t(initial ? "adapters.editTitle" : "adapters.newTitle")}</h3>
       <label htmlFor={`${ids}-type`} className="field-label">{t("adapters.typeLabel")}</label>
-      <select id={`${ids}-type`} className="input" value={draft.type} onChange={(event) => update({ type: event.target.value })}>
+      <select id={`${ids}-type`} className="input" value={draft.type} onChange={(event) => selectType(event.target.value)}>
         {types.map((item) => <option key={item.type} value={item.type}>{typeLabel(item.type, t)}</option>)}
       </select>
       {type && <p className="field-hint">{t(`adapters.typeHint.${type.type}`)}</p>}
+      {type && type.phases.length > 1 && (
+        <>
+          <label htmlFor={`${ids}-phase`} className="field-label">{t("adapters.phaseLabel")}</label>
+          <select id={`${ids}-phase`} className="input" value={draft.phase} onChange={(event) => selectPhase(event.target.value as AdapterPhase)}>
+            {type.phases.map((phase) => <option key={phase} value={phase}>{t(`adapters.phase.${phase}`)}</option>)}
+          </select>
+        </>
+      )}
       <label htmlFor={`${ids}-paths`} className="field-label">{t("adapters.pathsLabel")}</label>
       <textarea id={`${ids}-paths`} className="input mono" rows={2} value={draft.paths} onChange={(event) => update({ paths: event.target.value })} placeholder={type?.default_paths.join("\n") || "/v1/chat/completions"} />
       <p className="field-hint">{type && type.default_paths.length > 0 ? t("adapters.pathsDefaultHint", { paths: type.default_paths.join(", ") }) : t("adapters.pathsHint")}</p>
@@ -236,22 +274,26 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
       <label className="check-row"><input type="checkbox" checked={draft.enabled} onChange={(event) => update({ enabled: event.target.checked })} />{t("adapters.enabledLabel")}</label>
 
       <div className="adapter-preview">
-        <label htmlFor={`${ids}-sample`} className="field-label">{t("adapters.previewLabel")}</label>
-        <textarea id={`${ids}-sample`} className="input mono" rows={5} value={sample} onChange={(event) => { tryAbort.current?.abort(); setSample(event.target.value); dropPreview(); setTrying({ kind: "idle" }); }} placeholder='{"model": "gpt-image-2", "images": [{"image_url": "data:image/png;base64,..."}]}' />
+        <label htmlFor={`${ids}-sample`} className="field-label">{t(isResponse ? "adapters.previewResponseLabel" : "adapters.previewLabel")}</label>
+        <textarea id={`${ids}-sample`} className="input mono" rows={5} value={sample} onChange={(event) => { tryAbort.current?.abort(); setSample(event.target.value); dropPreview(); setTrying({ kind: "idle" }); }} placeholder={samplePlaceholder} />
         <p className="field-hint">{t("adapters.previewHint")}</p>
         <div className="form-actions">
           <button type="button" className="btn sm" disabled={previewing || !sample.trim()} onClick={() => void runPreview()}>{t(previewing ? "adapters.previewing" : "adapters.preview")}</button>
-          <button type="button" className="btn sm danger-outline" disabled={!initial || !sample.trim() || trying.kind === "sending" || trying.kind === "confirm"} onClick={askTry}>{t("adapters.try")}</button>
-          {!initial && <span className="field-hint">{t("adapters.trySaveFirst")}</span>}
+          {!isResponse && !savedIsResponse && (
+            <>
+              <button type="button" className="btn sm danger-outline" disabled={!initial || !sample.trim() || trying.kind === "sending" || trying.kind === "confirm"} onClick={askTry}>{t("adapters.try")}</button>
+              {!initial && <span className="field-hint">{t("adapters.trySaveFirst")}</span>}
+            </>
+          )}
         </div>
         {previewError && <div className="error" role="alert">{previewError}</div>}
         {preview && (
           <div role="status">
-            <p className={preview.changed ? "success" : "muted"}>{t(preview.changed ? "adapters.previewChanged" : "adapters.previewUnchanged")}</p>
+            <p className={preview.changed ? "success" : "muted"}>{t(preview.changed ? (isResponse ? "adapters.previewResponseChanged" : "adapters.previewChanged") : (isResponse ? "adapters.previewResponseUnchanged" : "adapters.previewUnchanged"))}</p>
             <pre className="code-block">{JSON.stringify(preview.body, null, 2)}</pre>
           </div>
         )}
-        {trying.kind === "confirm" && (
+        {!isResponse && !savedIsResponse && trying.kind === "confirm" && (
           <div className="notice adapter-try-confirm" role="alert" ref={tryPanel}>
             <p>{t("adapters.tryConfirm")}</p>
             {unsaved && <p>{t("adapters.trySavedVersion")}</p>}
@@ -261,9 +303,9 @@ function RuleForm({ channel, types, initial, onSaved, onCancel, onDirty }: {
             </div>
           </div>
         )}
-        {trying.kind === "sending" && <p className="muted" role="status">{t("adapters.trying")}</p>}
-        {trying.kind === "error" && <div className="error" role="alert">{trying.message}</div>}
-        {trying.kind === "done" && (
+        {!isResponse && !savedIsResponse && trying.kind === "sending" && <p className="muted" role="status">{t("adapters.trying")}</p>}
+        {!isResponse && !savedIsResponse && trying.kind === "error" && <div className="error" role="alert">{trying.message}</div>}
+        {!isResponse && !savedIsResponse && trying.kind === "done" && (
           <div role="status" data-testid="adapter-try-result" ref={tryPanel}>
             <p>
               <span className={"badge " + (trying.result.status_code >= 200 && trying.result.status_code < 300 ? "ok" : "danger")}>{trying.result.status_code || "—"}</span>
@@ -354,6 +396,8 @@ export default function ChannelAdapters({ channel, onChanged, onDirty }: { chann
 
   const defaultsOf = (type: string) => types.find((item) => item.type === type)?.default_paths ?? [];
   const pathsOf = (rule: AdapterRule) => (rule.paths?.length ? rule.paths : defaultsOf(rule.type)).join(", ");
+  const pendingDeleteIsResponse = pendingDelete !== null && phaseOf(pendingDelete, types) === "response";
+  const pendingToggleIsResponse = pendingToggle !== null && phaseOf(pendingToggle, types) === "response";
   return (
     <div className="channel-adapters">
       <p className="muted">{t("adapters.description")}</p>
@@ -362,35 +406,41 @@ export default function ChannelAdapters({ channel, onChanged, onDirty }: { chann
         <>
           {rules.length === 0 && editing === null && <div className="empty-state">{t("adapters.empty")}</div>}
           <ul className="adapter-list">
-            {rules.map((rule) => (
-              <li key={rule.id} className="card adapter-rule">
-                {editing !== null && editing !== "new" && editing.id === rule.id ? (
-                  <RuleForm channel={channel} types={types} initial={rule} onSaved={() => void changed()} onCancel={() => setEditing(null)} onDirty={onDirty} />
-                ) : (
-                  <>
-                    <div className="adapter-rule-head">
-                      <strong>{typeLabel(rule.type, t)}</strong>
-                      <label className="switch">
-                        <input type="checkbox" checked={rule.enabled} disabled={busy === rule.id || editing !== null} onChange={() => setPendingToggle(rule)} aria-label={t("adapters.toggleLabel", { type: typeLabel(rule.type, t), paths: pathsOf(rule) })} />
-                        <span className="track"><span className="thumb" /></span>
-                        <span>{t(rule.enabled ? "adapters.on" : "adapters.off")}</span>
-                      </label>
-                    </div>
-                    <dl className="detail-facts">
-                      <div><dt>{t("adapters.pathsLabel")}</dt><dd className="mono">{rule.paths?.length ? rule.paths.join(", ") : t("adapters.defaultPaths", { paths: defaultsOf(rule.type).join(", ") })}</dd></div>
-                      {rule.field && <div><dt>{t("adapters.fieldLabel")}</dt><dd className="mono">{rule.field}</dd></div>}
-                      {rule.value !== undefined && rule.type === "set_field" && <div><dt>{t("adapters.valueLabel")}</dt><dd className="mono">{JSON.stringify(rule.value)}{rule.overwrite ? ` · ${t("adapters.overwrites")}` : ""}</dd></div>}
-                      <div><dt>{t("adapters.hitsLabel")}</dt><dd>{rule.hits?.count ? t("adapters.hits", { count: formatCount(rule.hits.count), time: formatDateTime(rule.hits.last_at) || "—" }) : t("adapters.noHits")}</dd></div>
-                    </dl>
-                    {rule.note && <p className="muted adapter-note">{rule.note}</p>}
-                    <div className="card-actions">
-                      <button type="button" className="btn sm" disabled={editing !== null} onClick={() => setEditing(rule)}>{t("keys.edit")}</button>
-                      <button type="button" className="btn sm danger-outline" disabled={busy === rule.id || editing !== null} onClick={() => setPendingDelete(rule)}>{t("keys.delete")}</button>
-                    </div>
-                  </>
-                )}
-              </li>
-            ))}
+            {rules.map((rule) => {
+              const rulePhase = phaseOf(rule, types);
+              return (
+                <li key={rule.id} className="card adapter-rule">
+                  {editing !== null && editing !== "new" && editing.id === rule.id ? (
+                    <RuleForm channel={channel} types={types} initial={rule} onSaved={() => void changed()} onCancel={() => setEditing(null)} onDirty={onDirty} />
+                  ) : (
+                    <>
+                      <div className="adapter-rule-head">
+                        <div className="adapter-rule-title">
+                          <strong>{typeLabel(rule.type, t)}</strong>
+                          <span className="badge">{t(`adapters.phase.${rulePhase}`)}</span>
+                        </div>
+                        <label className="switch">
+                          <input type="checkbox" checked={rule.enabled} disabled={busy === rule.id || editing !== null} onChange={() => setPendingToggle(rule)} aria-label={t("adapters.toggleLabel", { type: typeLabel(rule.type, t), paths: pathsOf(rule) })} />
+                          <span className="track"><span className="thumb" /></span>
+                          <span>{t(rule.enabled ? "adapters.on" : "adapters.off")}</span>
+                        </label>
+                      </div>
+                      <dl className="detail-facts">
+                        <div><dt>{t("adapters.pathsLabel")}</dt><dd className="mono">{rule.paths?.length ? rule.paths.join(", ") : t("adapters.defaultPaths", { paths: defaultsOf(rule.type).join(", ") })}</dd></div>
+                        {rule.field && <div><dt>{t("adapters.fieldLabel")}</dt><dd className="mono">{rule.field}</dd></div>}
+                        {rule.value !== undefined && rule.type === "set_field" && <div><dt>{t("adapters.valueLabel")}</dt><dd className="mono">{JSON.stringify(rule.value)}{rule.overwrite ? ` · ${t("adapters.overwrites")}` : ""}</dd></div>}
+                        <div><dt>{t("adapters.hitsLabel")}</dt><dd>{rule.hits?.count ? t("adapters.hits", { count: formatCount(rule.hits.count), time: formatDateTime(rule.hits.last_at) || "—" }) : t("adapters.noHits")}</dd></div>
+                      </dl>
+                      {rule.note && <p className="muted adapter-note">{rule.note}</p>}
+                      <div className="card-actions">
+                        <button type="button" className="btn sm" disabled={editing !== null} onClick={() => setEditing(rule)}>{t("keys.edit")}</button>
+                        <button type="button" className="btn sm danger-outline" disabled={busy === rule.id || editing !== null} onClick={() => setPendingDelete(rule)}>{t("keys.delete")}</button>
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {editing === "new" ? (
             <RuleForm channel={channel} types={types} initial={null} onSaved={() => void changed()} onCancel={() => setEditing(null)} onDirty={onDirty} />
@@ -402,7 +452,7 @@ export default function ChannelAdapters({ channel, onChanged, onDirty }: { chann
       {pendingDelete && (
         <ConfirmDialog
           title={t("adapters.deleteTitle")}
-          message={t("adapters.deleteConfirm", { type: typeLabel(pendingDelete.type, t) })}
+          message={t(pendingDeleteIsResponse ? "adapters.deleteConfirmResponse" : "adapters.deleteConfirm", { type: typeLabel(pendingDelete.type, t) })}
           cancelLabel={t("keyForm.cancel")}
           confirmLabel={t("models.confirmDelete")}
           busy={busy === pendingDelete.id}
@@ -413,7 +463,12 @@ export default function ChannelAdapters({ channel, onChanged, onDirty }: { chann
       {pendingToggle && (
         <ConfirmDialog
           title={t(pendingToggle.enabled ? "adapters.toggleOffTitle" : "adapters.toggleOnTitle")}
-          message={t(pendingToggle.enabled ? "adapters.toggleOffConfirm" : "adapters.toggleOnConfirm", { type: typeLabel(pendingToggle.type, t), paths: pathsOf(pendingToggle) })}
+          message={t(
+            pendingToggle.enabled
+              ? (pendingToggleIsResponse ? "adapters.toggleOffConfirmResponse" : "adapters.toggleOffConfirm")
+              : (pendingToggleIsResponse ? "adapters.toggleOnConfirmResponse" : "adapters.toggleOnConfirm"),
+            { type: typeLabel(pendingToggle.type, t), paths: pathsOf(pendingToggle) },
+          )}
           cancelLabel={t("keyForm.cancel")}
           confirmLabel={t(pendingToggle.enabled ? "adapters.toggleOffAction" : "adapters.toggleOnAction")}
           busy={busy === pendingToggle.id}

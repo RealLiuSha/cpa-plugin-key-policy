@@ -318,6 +318,9 @@ func (a *App) tryAdapter(body []byte, callbackID string) ManagementResponse {
 	if rule == nil {
 		return jsonError(http.StatusNotFound, "not_found", "unknown adapter rule")
 	}
+	if rule.Phase == adapt.PhaseResponse {
+		return jsonError(http.StatusBadRequest, "unsupported_phase", "response adapter rules cannot be sent as test requests; use preview with a sample response body")
+	}
 	// The credential CPA reported for the channel, or for an API key of
 	// CPA's config.yaml the ID CPA derives for it: a rule can be tried before
 	// the channel took traffic or after its idle statistics were released.

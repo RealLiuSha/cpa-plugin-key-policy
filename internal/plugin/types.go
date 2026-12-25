@@ -10,11 +10,11 @@ const (
 	ABIVersion uint32 = 1
 	// SchemaVersion is the highest lifecycle contract this plugin speaks. At
 	// plugin.register it answers the lower of this and the host's version.
-	// Schema 6 makes CPA pass management responses through as they are; below
-	// it the host HTML-escapes every JSON string, so a quote in a note or an
-	// upstream error reaches the UI as &#34;. Schemas 3 to 5 only change stream
-	// chunk interceptors, which this plugin does not register.
-	SchemaVersion uint32 = 6
+	// Schema 6 makes CPA pass management responses through without HTML
+	// escaping; schemas 7 to 12 add opt-in capabilities this plugin does not
+	// register; schema 13 lets response_interceptor opt out of receiving
+	// OriginalRequest and RequestBody via response_interceptor_omit_request_bodies.
+	SchemaVersion uint32 = 13
 	// MinHostSchemaVersion is the oldest host lifecycle contract this plugin can work
 	// with. The host advertises its own ceiling, so anything at or above this is fine;
 	// requiring an exact match would make every host upgrade disable the plugin.
@@ -43,7 +43,8 @@ const (
 
 	// MethodResponseInterceptAfter runs for every successful non-streaming
 	// response and model list once the plugin registers response_interceptor;
-	// only Codex model catalogs are rewritten.
+	// native search rewrites the Codex model catalog and response adapter
+	// rules rewrite matched non-streaming executions.
 	MethodResponseInterceptAfter = "response.intercept_after"
 
 	// MethodUsageHandle delivers a finalized usage record (tokens already parsed
@@ -62,7 +63,7 @@ const (
 	PluginID = "cpa-key-policy"
 	// PluginName is what the CPA panel shows for the plugin and its menu.
 	PluginName = "萝卜"
-	Version    = "0.34.0"
+	Version    = "0.35.0"
 )
 
 type Envelope struct {
@@ -115,13 +116,15 @@ type Capabilities struct {
 	// on: once any plugin is a router, every model request crosses into it
 	// with its full body.
 	ModelRouter bool `json:"model_router,omitempty"`
-	// ResponseInterceptor is declared with the search module too, for native
-	// search: every successful non-streaming response then crosses into the
-	// plugin, which answers all but the Codex catalog from the first members.
-	ResponseInterceptor bool `json:"response_interceptor,omitempty"`
-	RequestInterceptor  bool `json:"request_interceptor"`
-	UsagePlugin         bool `json:"usage_plugin"`
-	ManagementAPI       bool `json:"management_api"`
+	// ResponseInterceptor is registered whenever the adapter or native search
+	// module is loaded so newly added response rules take effect without a
+	// reconfigure. ResponseInterceptorOmitRequestBodies (schema 13+) keeps CPA
+	// from cloning and base64-encoding request bodies into response frames.
+	ResponseInterceptor                  bool `json:"response_interceptor,omitempty"`
+	ResponseInterceptorOmitRequestBodies bool `json:"response_interceptor_omit_request_bodies,omitempty"`
+	RequestInterceptor                   bool `json:"request_interceptor"`
+	UsagePlugin                          bool `json:"usage_plugin"`
+	ManagementAPI                        bool `json:"management_api"`
 }
 
 type IdentifierResponse struct {
@@ -156,11 +159,14 @@ type RequestInterceptRequest struct {
 }
 
 // AttemptInterceptRequest is the part request.intercept_after reads for one
-// upstream attempt: the model the client asked for and, in Metadata, the
-// attempt's credential. The headers, most of what there is to decode, are
-// left out.
+// upstream attempt: the request id and stream flag (to correlate non-streaming
+// executions with response.intercept_after), the model the client asked for
+// and, in Metadata, the attempt's credential and route. The headers, most of
+// what there is to decode, are left out.
 type AttemptInterceptRequest struct {
+	RequestID      string            `json:"RequestID"`
 	RequestedModel string            `json:"RequestedModel"`
+	Stream         bool              `json:"Stream"`
 	Metadata       InterceptMetadata `json:"Metadata"`
 }
 

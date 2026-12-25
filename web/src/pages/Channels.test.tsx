@@ -198,7 +198,7 @@ describe("Channels page", () => {
 
   it("asks before a rule switch changes the channel's live requests", async () => {
     const rule: AdapterRule = { id: "r1", channel: "47c2d6c61505edc3", type: "edits_image_field", paths: [], enabled: true, hits: { count: 3 }, updated_at: "2026-10-19T01:00:00Z" };
-    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "edits_image_field", default_paths: ["/v1/images/edits"], needs_field: false, needs_value: false }] });
+    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "edits_image_field", phases: ["request"], default_paths: ["/v1/images/edits"], needs_field: false, needs_value: false }] });
     vi.mocked(saveAdapter).mockImplementation(async (saved) => saved);
     await render("/channels?auth_index=47c2d6c61505edc3&tab=adapters");
     const toggle = () => container.querySelector<HTMLInputElement>(".adapter-rule input[type=checkbox]")!;
@@ -218,7 +218,7 @@ describe("Channels page", () => {
 
   it("gives up a real request after the timeout and closes it when the form goes away", async () => {
     const rule: AdapterRule = { id: "r1", channel: "47c2d6c61505edc3", type: "delete_field", paths: ["/v1/responses"], field: "store", enabled: true };
-    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "delete_field", default_paths: [], needs_field: true, needs_value: false }] });
+    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "delete_field", phases: ["request", "response"], default_paths: [], needs_field: true, needs_value: false }] });
     await render("/channels?auth_index=47c2d6c61505edc3&tab=adapters");
     const send = async () => {
       await click(button("keys.edit"));
@@ -254,7 +254,7 @@ describe("Channels page", () => {
 
   it("drops a preview answer for a sample that was edited while it was on its way", async () => {
     const rule: AdapterRule = { id: "r1", channel: "47c2d6c61505edc3", type: "delete_field", paths: ["/v1/responses"], field: "store", enabled: true };
-    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "delete_field", default_paths: [], needs_field: true, needs_value: false }] });
+    vi.mocked(fetchAdapters).mockResolvedValue({ rules: [rule], types: [{ type: "delete_field", phases: ["request", "response"], default_paths: [], needs_field: true, needs_value: false }] });
     let answer: (preview: AdapterPreview) => void = () => {};
     vi.mocked(previewAdapter).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     await render("/channels?auth_index=47c2d6c61505edc3&tab=adapters");
@@ -266,6 +266,30 @@ describe("Channels page", () => {
     await act(async () => { answer({ changed: true, body: { model: "gpt-6" } }); await tick(); });
     expect(container.querySelector(".adapter-preview .code-block")).toBeNull();
     expect(button("adapters.preview").disabled).toBe(false);
+  });
+
+  it("hides real send for response rules and shows the phase selector for dual-phase types", async () => {
+    const respRule: AdapterRule = { id: "r2", channel: "47c2d6c61505edc3", phase: "response", type: "gemini_markdown_images", paths: ["/v1beta/models/*action"], enabled: true };
+    vi.mocked(fetchAdapters).mockResolvedValue({
+      rules: [respRule],
+      types: [
+        { type: "gemini_markdown_images", phases: ["response"], default_paths: ["/v1beta/models/*action"], needs_field: false, needs_value: false },
+        { type: "set_field", phases: ["request", "response"], default_paths: [], needs_field: true, needs_value: true },
+      ],
+    });
+    vi.mocked(previewAdapter).mockResolvedValue({ changed: true, body: { candidates: [] } });
+    await render("/channels?auth_index=47c2d6c61505edc3&tab=adapters");
+    expect(container.querySelector(".adapter-rule .badge")?.textContent).toBe("adapters.phase.response");
+
+    await click(button("keys.edit"));
+    expect([...container.querySelectorAll("button")].some((el) => el.textContent === "adapters.try")).toBe(false);
+    expect(container.querySelectorAll("form select").length).toBe(1);
+
+    const typeSelect = container.querySelector<HTMLSelectElement>("form select")!;
+    await act(async () => { Simulate.change(typeSelect, { target: { value: "set_field" } as unknown as EventTarget & HTMLSelectElement }); });
+    const selects = container.querySelectorAll<HTMLSelectElement>("form select");
+    expect(selects.length).toBe(2);
+    expect(selects[1].value).toBe("request");
   });
 
   it("names the channel a duplicate config key shares its auth_index with", async () => {

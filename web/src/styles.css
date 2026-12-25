@@ -1166,6 +1166,7 @@ ul.overview-warnings { padding-left: 28px; display: flex; flex-direction: column
 .adapter-rule { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .adapter-rule > .adapter-form { border: 0; box-shadow: none; padding: 0; }
 .adapter-rule-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.adapter-rule-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .adapter-note { margin: 0; overflow-wrap: anywhere; }
 .adapter-form { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; }
 .adapter-form h3 { margin: 0 0 6px; font-size: 14px; }

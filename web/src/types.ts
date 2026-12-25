@@ -427,13 +427,16 @@ export interface ChannelPatch {
   note?: string;
 }
 
-// ===== Adapter rules: per-channel request rewrites =====
+// ===== Adapter rules: per-channel request and response rewrites =====
+
+export type AdapterPhase = "request" | "response";
 
 // value is the JSON value set_field writes; paths empty means the type's
 // default paths.
 export interface AdapterRule {
   id: string;
   channel: string;
+  phase?: AdapterPhase;
   type: string;
   paths?: string[];
   field?: string;
@@ -447,6 +450,7 @@ export interface AdapterRule {
 
 export interface AdapterRuleType {
   type: string;
+  phases: AdapterPhase[];
   default_paths: string[];
   needs_field: boolean;
   needs_value: boolean;
