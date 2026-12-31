@@ -665,6 +665,28 @@ func TestBalanceModeThroughManagementAndInterceptor(t *testing.T) {
 		}
 	}
 
+	var charged policy.ChargeResult
+	chargeBody := []byte(`{"id":"cycle-key","item":"channels-video","amount_usd":10,"request_id":"download-1"}`)
+	for _, duplicate := range []bool{false, true} {
+		decode(t, managementOK(t, app, http.MethodPost, "/keys/charge", nil, chargeBody), &charged)
+		if charged.KeyID != "cycle-key" || !nearly(charged.AmountUSD, 10) || charged.Duplicate != duplicate {
+			t.Fatalf("charge (duplicate %t) = %+v", duplicate, charged)
+		}
+	}
+	for _, tc := range []struct {
+		body   string
+		status int
+		code   string
+	}{
+		{`{"id":"cycle-key","item":"channels-video","amount_usd":10}`, http.StatusBadRequest, "invalid_charge"},
+		{`{"id":"nobody","item":"channels-video","amount_usd":10,"request_id":"r"}`, http.StatusNotFound, "not_found"},
+		{`{"id":"cycle-key","item":"channels-video","amount_usd":11,"request_id":"download-1"}`, http.StatusConflict, "request_id_conflict"},
+	} {
+		if response := managementCall(t, app, http.MethodPost, "/keys/charge", nil, []byte(tc.body)); response.StatusCode != tc.status || errorCode(t, response) != tc.code {
+			t.Fatalf("POST /keys/charge %s = %d %s", tc.body, response.StatusCode, response.Body)
+		}
+	}
+
 	if response := interceptBefore(t, app, "trace-credited", "openai", headers, "/v1/chat/completions"); response.Terminate {
 		t.Fatalf("credited key refused: %s", response.ResponseBody)
 	}

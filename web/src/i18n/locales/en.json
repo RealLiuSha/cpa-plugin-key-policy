@@ -188,6 +188,7 @@
       "import_update_prices": "Prices synced",
       "migrate_state": "Data format upgraded",
       "adjust_balance": "Balance adjusted",
+      "charge_key": "Charge key",
       "update_channel": "Update channel",
       "delete_channel": "Delete channel",
       "upsert_adapter": "Save adapter rule",

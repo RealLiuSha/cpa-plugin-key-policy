@@ -2,6 +2,7 @@ package policy
 
 import (
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,10 +22,11 @@ const (
 // KeyUsage is everything the ledger holds for one key id. Cycles is nil for
 // a deleted key, whose days stay until they age out of retention; Balance is
 // nil until a balance key's first adjustment or deduction, and goes with the
-// periods when the key is deleted.
+// periods when the key is deleted, like the remembered Charges.
 type KeyUsage struct {
 	Cycles  *Cycles
 	Balance *Balance
+	Charges []Charge
 	Days    map[string]map[string]Bucket // date → model → bucket
 }
 
@@ -32,7 +34,7 @@ func (u *KeyUsage) clone() *KeyUsage {
 	if u == nil {
 		return nil
 	}
-	return &KeyUsage{Cycles: u.Cycles.clone(), Balance: u.Balance.clone(), Days: cloneDays(u.Days, func(string) bool { return true })}
+	return &KeyUsage{Cycles: u.Cycles.clone(), Balance: u.Balance.clone(), Charges: slices.Clone(u.Charges), Days: cloneDays(u.Days, func(string) bool { return true })}
 }
 
 func cloneDays(days map[string]map[string]Bucket, keep func(date string) bool) map[string]map[string]Bucket {
@@ -175,7 +177,10 @@ func (l *usageLedger) evictExpiredLocked(now time.Time) bool {
 func (l *usageLedger) record(id, model string, delta Bucket, deduct bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
+	l.recordLocked(id, model, delta, deduct, l.now())
+}
+
+func (l *usageLedger) recordLocked(id, model string, delta Bucket, deduct bool, now time.Time) {
 	usage := l.entries[id]
 	if usage == nil {
 		usage = &KeyUsage{Days: make(map[string]map[string]Bucket)}
@@ -283,7 +288,7 @@ func (l *usageLedger) syncCycles(keys []KeyConfig) {
 		if _, ok := known[id]; ok || (usage.Cycles == nil && usage.Balance == nil) {
 			continue
 		}
-		usage.Cycles, usage.Balance = nil, nil
+		usage.Cycles, usage.Balance, usage.Charges = nil, nil, nil
 		if len(usage.Days) == 0 {
 			delete(l.entries, id)
 		}
@@ -307,7 +312,7 @@ func (l *usageLedger) forgetKey(id string) (daily, weekly, monthly, balance Nano
 	if usage.Balance != nil {
 		balance = usage.Balance.Nano
 	}
-	usage.Cycles, usage.Balance = nil, nil
+	usage.Cycles, usage.Balance, usage.Charges = nil, nil, nil
 	if len(usage.Days) == 0 {
 		delete(l.entries, id)
 	}
@@ -758,7 +763,7 @@ func (l *usageLedger) liveSnapshotLocked(through string) map[string]liveKey {
 				days[date] = maps.Clone(models)
 			}
 		}
-		keys[id] = liveKey{Cycles: usage.Cycles.clone(), Balance: usage.Balance.clone(), Days: days}
+		keys[id] = liveKey{Cycles: usage.Cycles.clone(), Balance: usage.Balance.clone(), Charges: slices.Clone(usage.Charges), Days: days}
 	}
 	return keys
 }

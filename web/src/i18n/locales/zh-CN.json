@@ -188,6 +188,7 @@
       "import_update_prices": "同步价格",
       "migrate_state": "升级数据格式",
       "adjust_balance": "调整余额",
+      "charge_key": "扣减额度",
       "update_channel": "修改渠道",
       "delete_channel": "删除渠道",
       "upsert_adapter": "保存适配规则",

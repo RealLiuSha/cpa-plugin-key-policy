@@ -66,6 +66,8 @@ keys:
 
 每个 Key 有一种额度方式 `quota_mode`。默认的 `cycle` 受上面的日、7 天、30 天额度限制；`balance` 是预付余额：没有周期额度，唯一的限制是管理员通过 `POST /keys/balance` 调整的余额（`amount_usd` 为正表示充值，为负表示扣减）。余额 Key 每次计费都在登记周期的同一把锁内从余额扣除，余额小于等于 0 时拒绝请求；计费发生在调用结束后，余额用完时仍在进行的调用可能让余额略低于 0。每次调整都在答复前写入 live 文件，并记一条 `adjust_balance` 审计事件（金额、调整前后余额、备注、请求号）；扣费与账本其他数据一样每 15 秒落盘，进程崩溃最多丢失最后 15 秒的扣费。带 `request_id` 的调整重试时返回第一次的结果（`duplicate: true`），不会重复入账；每个 Key 保留最近 64 个请求号，同一请求号换了金额返回 409 `request_id_conflict`。切换为 `balance` 会清空周期额度，给余额 Key 设置周期额度会被拒绝；切回 `cycle` 时余额保留但不扣减，再切回 `balance` 时继续使用。删除 Key 会一并删除余额，`delete_key` 审计事件会写明金额。余额 Key 的周期照常累计，用于用量页和统计。
 
+`POST /keys/charge` 给别的服务扣额度用，例如下载一个视频扣 10。它和模型计费记在同一本账里：日、7 天、30 天周期和当天历史各记一次调用，余额 Key 同时扣余额；`item` 当成模型名出现在用量和统计里，写成 `a-z0-9._-`。答复前写入 live 文件，并记一条 `charge_key` 审计事件。`request_id` 必填，重试时返回 `duplicate: true`、不重复扣，换了金额或 `item` 返回 409 `request_id_conflict`，每个 Key 保留最近 64 个请求号。它不检查剩余额度：够不够由调用方事先判断，扣过了上限的 Key 从下一次请求起被拒绝。
+
 管理响应的 `usage.cycles` 提供 `window`、`started_at`、`resets_at`、`reset_kind`、`used_usd`、`limit_usd` 和 `reset_after_manual_at`。`usage.status` 取值 `normal`、`warning`、`limited`、`disabled`；`blocked_reason` 指出用尽的周期，或为 `balance_exhausted`。`usage.quota_mode` 重复 Key 的额度方式；余额 Key 以及保留了余额的周期 Key 带 `balance_usd` 和 `net_credited_usd`（所有调整的带符号合计），余额 Key 净充值用掉 80% 后状态为 `warning`。`daily_usd` / `weekly_usd` / `monthly_usd` 是当前周期的扣费金额；历史图表使用 `/keys/history`；`next_accounting_boundary_at` 等于日周期的 `resets_at`。
 
 计费只发生一次：CPA 在调用结束后把用量记录交给插件时。
@@ -113,6 +115,7 @@ CPA 会跳过返回错误的请求拦截器，所以插件出故障时那一个�
 | `POST /keys/reset-rpm` | 清空 Key 的 RPM 窗口 |
 | `POST /keys/reset-usage` | 恢复指定日 / 7 天 / 30 天周期额度，保留历史 |
 | `POST /keys/balance` | 给余额 Key 充值或扣减：`{id, amount_usd, note?, request_id?}` |
+| `POST /keys/charge` | 把模型调用以外的一笔固定金额记进 Key 的用量：`{id, item, amount_usd, request_id}`，两种额度方式的 Key 都能用 |
 | `GET /keys/usage` | Key 当前周期内的分模型用量 |
 | `GET /keys/history` | 带 `by_model` 的自然日历史（`days` 1..365，默认 30） |
 | `GET /stats` | 全部 Key 的汇总、按天、按模型和按 Key 用量（`days` 1..365） |

@@ -188,6 +188,7 @@
       "import_update_prices": "Цены синхронизированы",
       "migrate_state": "Формат данных обновлён",
       "adjust_balance": "Изменение баланса",
+      "charge_key": "Списание с ключа",
       "update_channel": "Изменение канала",
       "delete_channel": "Удаление канала",
       "upsert_adapter": "Сохранение правила адаптации",

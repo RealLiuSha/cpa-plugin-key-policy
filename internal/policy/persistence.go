@@ -42,6 +42,7 @@ type liveFile struct {
 type liveKey struct {
 	Cycles  *Cycles                      `json:"cycles,omitempty"`
 	Balance *Balance                     `json:"balance,omitempty"`
+	Charges []Charge                     `json:"charges,omitempty"`
 	Days    map[string]map[string]Bucket `json:"days,omitempty"`
 }
 
@@ -194,7 +195,7 @@ func mergeUsage(live *liveFile, history *historyFile) (*UsageDataset, error) {
 			usage = &KeyUsage{Days: make(map[string]map[string]Bucket)}
 			dataset.Keys[id] = usage
 		}
-		usage.Cycles, usage.Balance = key.Cycles, key.Balance
+		usage.Cycles, usage.Balance, usage.Charges = key.Cycles, key.Balance, key.Charges
 		for date, models := range key.Days {
 			if date > dataset.Through {
 				usage.Days[date] = models
@@ -242,6 +243,9 @@ func decodeLive(raw []byte) (*liveFile, error) {
 			if err := key.Balance.validate(); err != nil {
 				return nil, fmt.Errorf("live usage key %q: %w", id, err)
 			}
+		}
+		if err := validateCharges(key.Charges); err != nil {
+			return nil, fmt.Errorf("live usage key %q: %w", id, err)
 		}
 		if err := validateDays(key.Days); err != nil {
 			return nil, fmt.Errorf("live usage key %q: %w", id, err)
@@ -418,7 +422,7 @@ func writeLive(path, datasetID, timezone, through string, keys map[string]liveKe
 		if key.Cycles == nil && key.Balance == nil && len(days) == 0 {
 			continue
 		}
-		disk.Keys[id] = liveKey{Cycles: key.Cycles, Balance: key.Balance, Days: days}
+		disk.Keys[id] = liveKey{Cycles: key.Cycles, Balance: key.Balance, Charges: key.Charges, Days: days}
 	}
 	raw, err := json.Marshal(disk)
 	if err != nil {

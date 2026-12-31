@@ -44,6 +44,13 @@ python3 scripts/publish.py \
 
 ## 本次变化
 
+### 0.36.0：别的服务可以扣 Key 的额度
+
+- 新增 `POST /keys/charge`：`{id, item, amount_usd, request_id}`，把模型调用以外的一笔固定金额记进 Key 的用量，给 loboo-mono 下载视频号视频时扣额度用。规则见 README。
+- 审计页多一种动作 `charge_key`（扣减额度）。
+- live 文件里扣过额度的 Key 多一个 `charges` 字段（最近 64 笔的请求号、项目和金额），没扣过的不写。数据格式仍是 v7。
+- **回退到 0.35.0 或更早**：旧版不认识 `charges`，会拒绝启动。停机后先从 `cpa-key-policy-usage.json` 里删掉每个 Key 的 `charges`，再启动旧版；已经扣掉的额度记在周期和历史里，不受影响。
+
 ### 0.35.0：按渠道响应适配与 Gemini Markdown 图片提取
 
 相对 0.34.0 的变化。

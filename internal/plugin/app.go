@@ -853,6 +853,7 @@ func (a *App) managementRegistration() ManagementRegistrationResponse {
 			{Method: http.MethodPost, Path: base + "/keys/reset-rpm", Description: "Reset one downstream CPA key RPM counter by id."},
 			{Method: http.MethodPost, Path: base + "/keys/reset-usage", Description: "Reset one downstream CPA key daily, weekly, or monthly usage window by id."},
 			{Method: http.MethodPost, Path: base + "/keys/balance", Description: "Add to or deduct from a balance-mode key's prepaid balance (audited, request_id makes retries idempotent)."},
+			{Method: http.MethodPost, Path: base + "/keys/charge", Description: "Book a fixed amount for something other than a model call to one key's usage (audited, request_id makes retries idempotent)."},
 			{Method: http.MethodGet, Path: base + "/keys/usage", Description: "Per-model usage breakdown for one downstream CPA key by id."},
 			{Method: http.MethodGet, Path: base + "/keys/history", Description: "Natural-day usage history for one downstream CPA key (days 1..365)."},
 			{Method: http.MethodGet, Path: base + "/audit", Description: "Read append-only management audit events."},
@@ -944,6 +945,8 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 		return OKEnvelope(a.resetUsage(req.Body))
 	case req.Method == http.MethodPost && path == base+"/keys/balance":
 		return OKEnvelope(a.adjustBalance(req.Body))
+	case req.Method == http.MethodPost && path == base+"/keys/charge":
+		return OKEnvelope(a.chargeKey(req.Body))
 	case req.Method == http.MethodGet && path == base+"/keys/usage":
 		return OKEnvelope(a.keyUsage(strings.TrimSpace(req.Query.Get("id"))))
 	case req.Method == http.MethodGet && path == base+"/keys/history":
@@ -1283,6 +1286,35 @@ func (a *App) adjustBalance(body []byte) ManagementResponse {
 			return jsonError(http.StatusConflict, "request_id_conflict", err.Error())
 		case errors.Is(err, policy.ErrInvalidBalanceAdjustment):
 			return jsonError(http.StatusBadRequest, "invalid_amount", err.Error())
+		default:
+			return jsonError(http.StatusInternalServerError, "persist_failed", err.Error())
+		}
+	}
+	return jsonResponse(http.StatusOK, result)
+}
+
+func (a *App) chargeKey(body []byte) ManagementResponse {
+	var req struct {
+		ID        string  `json:"id"`
+		Item      string  `json:"item"`
+		AmountUSD float64 `json:"amount_usd"`
+		RequestID string  `json:"request_id"`
+	}
+	if err := decodeStrictBody(body, &req); err != nil {
+		return jsonError(http.StatusBadRequest, "invalid_json", err.Error())
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		return jsonError(http.StatusBadRequest, "missing_id", "id is required")
+	}
+	result, err := a.store.ChargeKey(req.ID, req.Item, req.AmountUSD, req.RequestID)
+	if err != nil {
+		switch {
+		case errors.Is(err, policy.ErrUnknownKey):
+			return jsonError(http.StatusNotFound, "not_found", "key not found")
+		case errors.Is(err, policy.ErrChargeRequestConflict):
+			return jsonError(http.StatusConflict, "request_id_conflict", err.Error())
+		case errors.Is(err, policy.ErrInvalidCharge):
+			return jsonError(http.StatusBadRequest, "invalid_charge", err.Error())
 		default:
 			return jsonError(http.StatusInternalServerError, "persist_failed", err.Error())
 		}
