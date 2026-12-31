@@ -63,7 +63,7 @@ const (
 	PluginID = "cpa-key-policy"
 	// PluginName is what the CPA panel shows for the plugin and its menu.
 	PluginName = "萝卜"
-	Version    = "0.35.0"
+	Version    = "0.36.0"
 )
 
 type Envelope struct {
